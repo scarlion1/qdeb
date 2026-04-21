@@ -1,0 +1,402 @@
+#include "MainWindow.h"
+
+#include <QApplication>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QStatusBar>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+#include <QWidget>
+
+MainWindow::MainWindow(QWidget* parent)
+    : QMainWindow(parent)
+{
+    createUi();
+    connectSignals();
+    clearPackageView();
+    statusBar()->showMessage(QStringLiteral("Ready"));
+}
+
+void MainWindow::createUi()
+{
+    setWindowTitle(QStringLiteral("QDeb - KDE Package Installer"));
+    resize(920, 640);
+
+    QWidget* central = new QWidget(this);
+    QVBoxLayout* rootLayout = new QVBoxLayout(central);
+
+    QHBoxLayout* fileRow = new QHBoxLayout();
+    m_packagePathEdit = new QLineEdit(this);
+    m_packagePathEdit->setPlaceholderText(QStringLiteral("Select a .deb file to inspect"));
+    m_browseButton = new QPushButton(QStringLiteral("Browse..."), this);
+    m_loadButton = new QPushButton(QStringLiteral("Load Package"), this);
+
+    fileRow->addWidget(new QLabel(QStringLiteral("Package:"), this));
+    fileRow->addWidget(m_packagePathEdit, 1);
+    fileRow->addWidget(m_browseButton);
+    fileRow->addWidget(m_loadButton);
+
+    rootLayout->addLayout(fileRow);
+
+    QTabWidget* tabs = new QTabWidget(this);
+
+    QWidget* infoTab = new QWidget(this);
+    QVBoxLayout* infoLayout = new QVBoxLayout(infoTab);
+    QFormLayout* form = new QFormLayout();
+
+    m_nameValue = new QLabel(this);
+    m_versionValue = new QLabel(this);
+    m_archValue = new QLabel(this);
+    m_maintainerValue = new QLabel(this);
+    m_sizeValue = new QLabel(this);
+    m_sectionValue = new QLabel(this);
+    m_priorityValue = new QLabel(this);
+    m_homepageValue = new QLabel(this);
+    m_stateValue = new QLabel(this);
+
+    form->addRow(QStringLiteral("Name:"), m_nameValue);
+    form->addRow(QStringLiteral("Version:"), m_versionValue);
+    form->addRow(QStringLiteral("Architecture:"), m_archValue);
+    form->addRow(QStringLiteral("Maintainer:"), m_maintainerValue);
+    form->addRow(QStringLiteral("Installed Size (KiB):"), m_sizeValue);
+    form->addRow(QStringLiteral("Section:"), m_sectionValue);
+    form->addRow(QStringLiteral("Priority:"), m_priorityValue);
+    form->addRow(QStringLiteral("Homepage:"), m_homepageValue);
+    form->addRow(QStringLiteral("Current State:"), m_stateValue);
+
+    infoLayout->addLayout(form);
+
+    m_descriptionValue = new QPlainTextEdit(this);
+    m_descriptionValue->setReadOnly(true);
+    infoLayout->addWidget(new QLabel(QStringLiteral("Description:"), this));
+    infoLayout->addWidget(m_descriptionValue, 1);
+
+    QWidget* depsTab = new QWidget(this);
+    QVBoxLayout* depsLayout = new QVBoxLayout(depsTab);
+    m_dependenciesTable = new QTableWidget(this);
+    m_dependenciesTable->setColumnCount(4);
+    m_dependenciesTable->setHorizontalHeaderLabels(
+        {QStringLiteral("Dependency"), QStringLiteral("Constraint"), QStringLiteral("Installed Version"), QStringLiteral("Status")});
+    m_dependenciesTable->horizontalHeader()->setStretchLastSection(true);
+    m_dependenciesTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_dependenciesTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_dependenciesTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_dependenciesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_dependenciesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    depsLayout->addWidget(m_dependenciesTable);
+
+    QWidget* filesTab = new QWidget(this);
+    QVBoxLayout* filesLayout = new QVBoxLayout(filesTab);
+    m_filesTree = new QTreeWidget(this);
+    m_filesTree->setHeaderLabels({QStringLiteral("Path")});
+    filesLayout->addWidget(m_filesTree);
+
+    tabs->addTab(infoTab, QStringLiteral("Package Information"));
+    tabs->addTab(depsTab, QStringLiteral("Dependencies"));
+    tabs->addTab(filesTab, QStringLiteral("Included Files"));
+
+    rootLayout->addWidget(tabs, 1);
+
+    QHBoxLayout* actionsLayout = new QHBoxLayout();
+    m_installButton = new QPushButton(QStringLiteral("Install"), this);
+    m_removeButton = new QPushButton(QStringLiteral("Remove"), this);
+    m_progressBar = new QProgressBar(this);
+    m_progressBar->setVisible(false);
+    m_progressBar->setRange(0, 0);
+    m_progressBar->setMaximumWidth(280);
+
+    actionsLayout->addWidget(m_installButton);
+    actionsLayout->addWidget(m_removeButton);
+    actionsLayout->addStretch();
+    actionsLayout->addWidget(m_progressBar);
+
+    rootLayout->addLayout(actionsLayout);
+
+    setCentralWidget(central);
+}
+
+void MainWindow::connectSignals()
+{
+    connect(m_browseButton, &QPushButton::clicked, this, &MainWindow::onBrowsePackage);
+    connect(m_loadButton, &QPushButton::clicked, this, &MainWindow::onLoadPackage);
+    connect(m_installButton, &QPushButton::clicked, this, &MainWindow::onInstallClicked);
+    connect(m_removeButton, &QPushButton::clicked, this, &MainWindow::onRemoveClicked);
+}
+
+void MainWindow::clearPackageView()
+{
+    const QString empty = QStringLiteral("-");
+
+    m_nameValue->setText(empty);
+    m_versionValue->setText(empty);
+    m_archValue->setText(empty);
+    m_maintainerValue->setText(empty);
+    m_sizeValue->setText(empty);
+    m_sectionValue->setText(empty);
+    m_priorityValue->setText(empty);
+    m_homepageValue->setText(empty);
+    m_stateValue->setText(QStringLiteral("No package loaded"));
+    m_descriptionValue->clear();
+
+    m_dependenciesTable->clearContents();
+    m_dependenciesTable->setRowCount(0);
+    m_filesTree->clear();
+
+    updateActionButtons(false);
+}
+
+void MainWindow::refreshView()
+{
+    const PackageMetadata meta = m_handler.metadata();
+
+    m_nameValue->setText(meta.packageName);
+    m_versionValue->setText(meta.version);
+    m_archValue->setText(meta.architecture);
+    m_maintainerValue->setText(meta.maintainer);
+    m_sizeValue->setText(meta.installedSize);
+    m_sectionValue->setText(meta.section);
+    m_priorityValue->setText(meta.priority);
+    m_homepageValue->setText(meta.homepage);
+    m_descriptionValue->setPlainText(meta.description);
+
+    QString depError;
+    const QList<DependencyStatus> deps = m_handler.checkDependencies(&depError);
+    m_dependenciesTable->setRowCount(deps.size());
+
+    int unsatisfiedCount = 0;
+    for (int i = 0; i < deps.size(); ++i) {
+        const DependencyStatus& dep = deps.at(i);
+
+        auto* depName = new QTableWidgetItem(dep.name.isEmpty() ? dep.raw : dep.name);
+        auto* depConstraint = new QTableWidgetItem(dep.versionConstraint);
+        auto* depInstalled = new QTableWidgetItem(dep.installedVersion.isEmpty() ? QStringLiteral("-") : dep.installedVersion);
+        auto* depStatus = new QTableWidgetItem(dep.satisfied ? QStringLiteral("✅ Satisfied") : QStringLiteral("❌ Unsatisfied"));
+
+        if (!dep.satisfied) {
+            ++unsatisfiedCount;
+        }
+
+        m_dependenciesTable->setItem(i, 0, depName);
+        m_dependenciesTable->setItem(i, 1, depConstraint);
+        m_dependenciesTable->setItem(i, 2, depInstalled);
+        m_dependenciesTable->setItem(i, 3, depStatus);
+    }
+
+    QString filesError;
+    const QStringList files = m_handler.listFiles(&filesError);
+    m_filesTree->clear();
+
+    for (const QString& filePath : files) {
+        auto* item = new QTreeWidgetItem({filePath});
+        m_filesTree->addTopLevelItem(item);
+    }
+
+    QString installErr;
+    const bool installed = m_handler.isInstalled(&m_installedVersion, &installErr);
+    if (installed) {
+        m_stateValue->setText(QStringLiteral("Installed (%1)").arg(m_installedVersion));
+    } else {
+        m_stateValue->setText(QStringLiteral("Not installed"));
+    }
+
+    updateActionButtons(installed);
+
+    if (!depError.isEmpty()) {
+        statusBar()->showMessage(QStringLiteral("Dependency check warning: %1").arg(depError), 6000);
+    } else if (!filesError.isEmpty()) {
+        statusBar()->showMessage(QStringLiteral("File list warning: %1").arg(filesError), 6000);
+    } else if (!installErr.isEmpty() && installed) {
+        statusBar()->showMessage(QStringLiteral("Install status warning: %1").arg(installErr), 6000);
+    } else {
+        statusBar()->showMessage(
+            QStringLiteral("Loaded %1 dependencies (%2 unsatisfied), %3 files")
+                .arg(deps.size())
+                .arg(unsatisfiedCount)
+                .arg(files.size()),
+            8000);
+    }
+}
+
+void MainWindow::updateActionButtons(bool isInstalled)
+{
+    const bool packageLoaded = !m_handler.metadata().packageName.isEmpty();
+    const bool busy = m_currentOperation != OperationType::None;
+
+    m_installButton->setEnabled(packageLoaded && !isInstalled && !busy);
+    m_removeButton->setEnabled(packageLoaded && isInstalled && !busy);
+    m_loadButton->setEnabled(!busy);
+    m_browseButton->setEnabled(!busy);
+}
+
+void MainWindow::setBusy(bool busy, const QString& message)
+{
+    if (busy) {
+        m_progressBar->setVisible(true);
+        statusBar()->showMessage(message.isEmpty() ? QStringLiteral("Working...") : message);
+    } else {
+        m_progressBar->setVisible(false);
+        if (!message.isEmpty()) {
+            statusBar()->showMessage(message, 6000);
+        }
+    }
+
+    updateActionButtons(!m_installedVersion.isEmpty() && m_stateValue->text().startsWith(QStringLiteral("Installed")));
+}
+
+void MainWindow::showCommandFailure(const QString& action, int exitCode, const QString& stdOut, const QString& stdErr)
+{
+    QMessageBox::critical(this,
+                          QStringLiteral("%1 failed").arg(action),
+                          QStringLiteral("%1 failed with exit code %2\n\nStdout:\n%3\n\nStderr:\n%4")
+                              .arg(action)
+                              .arg(exitCode)
+                              .arg(stdOut.trimmed())
+                              .arg(stdErr.trimmed()));
+}
+
+bool MainWindow::ensurePackageLoaded()
+{
+    if (!m_handler.metadata().packageName.isEmpty()) {
+        return true;
+    }
+
+    QMessageBox::warning(this, QStringLiteral("No package loaded"), QStringLiteral("Please load a .deb file first."));
+    return false;
+}
+
+void MainWindow::startPrivilegedOperation(OperationType type, const QString& commandLine)
+{
+    if (commandLine.trimmed().isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Invalid operation"), QStringLiteral("No valid backend command is available."));
+        return;
+    }
+
+    if (m_operationProcess) {
+        m_operationProcess->deleteLater();
+        m_operationProcess = nullptr;
+    }
+
+    m_currentOperation = type;
+    m_operationProcess = new QProcess(this);
+
+    connect(m_operationProcess, &QProcess::started, this, &MainWindow::onOperationStarted);
+    connect(m_operationProcess,
+            qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this,
+            [this](int exitCode, QProcess::ExitStatus) { onOperationFinished(exitCode); });
+
+    m_operationProcess->start(QStringLiteral("sh"), {QStringLiteral("-c"), commandLine});
+}
+
+void MainWindow::onBrowsePackage()
+{
+    const QString filePath = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Select Debian Package"), QString(), QStringLiteral("Debian Package (*.deb)"));
+
+    if (filePath.isEmpty()) {
+        return;
+    }
+
+    m_packagePathEdit->setText(filePath);
+    onLoadPackage();
+}
+
+void MainWindow::onLoadPackage()
+{
+    const QString packagePath = m_packagePathEdit->text().trimmed();
+    if (packagePath.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Input required"), QStringLiteral("Please select a .deb package file."));
+        return;
+    }
+
+    QString error;
+    if (!m_handler.loadPackage(packagePath, &error)) {
+        clearPackageView();
+        QMessageBox::critical(this, QStringLiteral("Failed to load package"), error);
+        statusBar()->showMessage(QStringLiteral("Load failed"), 6000);
+        return;
+    }
+
+    refreshView();
+}
+
+void MainWindow::onInstallClicked()
+{
+    if (!ensurePackageLoaded()) {
+        return;
+    }
+
+    if (QMessageBox::question(this,
+                              QStringLiteral("Install package"),
+                              QStringLiteral("Install package '%1'?\n\nThis action may require administrator privileges.")
+                                  .arg(m_handler.metadata().packageName))
+        != QMessageBox::Yes) {
+        return;
+    }
+
+    startPrivilegedOperation(OperationType::Install, m_handler.installCommand());
+}
+
+void MainWindow::onRemoveClicked()
+{
+    if (!ensurePackageLoaded()) {
+        return;
+    }
+
+    if (QMessageBox::question(this,
+                              QStringLiteral("Remove package"),
+                              QStringLiteral("Remove package '%1'?\n\nThis action may require administrator privileges.")
+                                  .arg(m_handler.metadata().packageName))
+        != QMessageBox::Yes) {
+        return;
+    }
+
+    startPrivilegedOperation(OperationType::Remove, m_handler.removeCommand());
+}
+
+void MainWindow::onOperationStarted()
+{
+    const QString action = (m_currentOperation == OperationType::Install) ? QStringLiteral("Installing...") : QStringLiteral("Removing...");
+    setBusy(true, action);
+}
+
+void MainWindow::onOperationFinished(int exitCode)
+{
+    const QString stdOut = QString::fromLocal8Bit(m_operationProcess->readAllStandardOutput());
+    const QString stdErr = QString::fromLocal8Bit(m_operationProcess->readAllStandardError());
+
+    QString actionVerb;
+    if (m_currentOperation == OperationType::Install) {
+        actionVerb = QStringLiteral("Install");
+    } else if (m_currentOperation == OperationType::Remove) {
+        actionVerb = QStringLiteral("Remove");
+    } else {
+        actionVerb = QStringLiteral("Operation");
+    }
+
+    if (exitCode == 0) {
+        setBusy(false, QStringLiteral("%1 succeeded").arg(actionVerb));
+        refreshView();
+    } else {
+        setBusy(false, QStringLiteral("%1 failed").arg(actionVerb));
+        showCommandFailure(actionVerb, exitCode, stdOut, stdErr);
+    }
+
+    m_currentOperation = OperationType::None;
+    updateActionButtons(m_stateValue->text().startsWith(QStringLiteral("Installed")));
+
+    m_operationProcess->deleteLater();
+    m_operationProcess = nullptr;
+}
