@@ -12,6 +12,7 @@ class QTableWidget;
 class QTreeWidget;
 class QProgressBar;
 class QProcess;
+class QTextEdit;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -26,7 +27,10 @@ private slots:
     void onRemoveClicked();
 
     void onOperationStarted();
+    void onOperationStdOutReady();
+    void onOperationStdErrReady();
     void onOperationFinished(int exitCode);
+    void onTerminalToggled(bool visible);
 
 private:
     enum class OperationType {
@@ -42,6 +46,8 @@ private:
     void updateActionButtons(bool isInstalled);
     void setBusy(bool busy, const QString& message = {});
     void showCommandFailure(const QString& action, int exitCode, const QString& stdOut, const QString& stdErr);
+    void appendTerminalOutput(const QString& text);
+    void setTerminalVisible(bool visible);
 
     bool ensurePackageLoaded();
     void startPrivilegedOperation(OperationType type, const QString& commandLine);
@@ -51,7 +57,6 @@ private:
 
     QLineEdit* m_packagePathEdit = nullptr;
     QPushButton* m_browseButton = nullptr;
-    QPushButton* m_loadButton = nullptr;
 
     QLabel* m_nameValue = nullptr;
     QLabel* m_versionValue = nullptr;
@@ -71,6 +76,12 @@ private:
     QPushButton* m_removeButton = nullptr;
 
     QProgressBar* m_progressBar = nullptr;
+
+    QPushButton* m_terminalToggleButton = nullptr;
+    QTextEdit* m_terminalOutput = nullptr;
+
     QProcess* m_operationProcess = nullptr;
+    QString m_operationStdOutBuffer;
+    QString m_operationStdErrBuffer;
     OperationType m_currentOperation = OperationType::None;
 };

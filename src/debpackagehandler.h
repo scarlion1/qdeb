@@ -17,6 +17,8 @@ public:
     QString installCommand() const override;
     QString removeCommand() const override;
 
+    QString takeCommandOutput();
+
 private:
     struct CommandResult {
         int exitCode = -1;
@@ -36,11 +38,14 @@ private:
 
     static QList<QString> splitDependencyGroups(const QString& dependencyLine);
     static QList<ParsedDependency> splitAlternatives(const QString& dependencyGroup);
-    static bool checkSingleDependency(const ParsedDependency& dep, QString* installedVersion, QString* errorMessage);
+    bool checkSingleDependency(const ParsedDependency& dep, QString* installedVersion, QString* errorMessage) const;
+
+    void recordCommand(const QString& program, const QStringList& args, const CommandResult& result) const;
 
     bool canOpenAsDeb(QString* errorMessage) const;
     void populateMetadataFromControl(const QMap<QString, QString>& fields);
 
     QString m_packageFilePath;
     PackageMetadata m_metadata;
+    mutable QString m_commandOutput;
 };

@@ -1,9 +1,10 @@
 #include "MainWindow.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QFileDialog>
+#include <QFontDatabase>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -16,6 +17,8 @@
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTextCursor>
+#include <QTextEdit>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -41,12 +44,10 @@ void MainWindow::createUi()
     m_packagePathEdit = new QLineEdit(this);
     m_packagePathEdit->setPlaceholderText(QStringLiteral("Select a .deb file to inspect"));
     m_browseButton = new QPushButton(QStringLiteral("Browse..."), this);
-    m_loadButton = new QPushButton(QStringLiteral("Load Package"), this);
 
     fileRow->addWidget(new QLabel(QStringLiteral("Package:"), this));
     fileRow->addWidget(m_packagePathEdit, 1);
     fileRow->addWidget(m_browseButton);
-    fileRow->addWidget(m_loadButton);
 
     rootLayout->addLayout(fileRow);
 
@@ -65,6 +66,23 @@ void MainWindow::createUi()
     m_priorityValue = new QLabel(this);
     m_homepageValue = new QLabel(this);
     m_stateValue = new QLabel(this);
+
+    const QList<QLabel*> metadataLabels = {
+        m_nameValue,
+        m_versionValue,
+        m_archValue,
+        m_maintainerValue,
+        m_sizeValue,
+        m_sectionValue,
+        m_priorityValue,
+        m_homepageValue,
+        m_stateValue,
+    };
+
+    for (QLabel* label : metadataLabels) {
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        label->setWordWrap(true);
+    }
 
     form->addRow(QStringLiteral("Name:"), m_nameValue);
     form->addRow(QStringLiteral("Version:"), m_versionValue);
@@ -124,15 +142,29 @@ void MainWindow::createUi()
 
     rootLayout->addLayout(actionsLayout);
 
+    m_terminalToggleButton = new QPushButton(QStringLiteral("Show Terminal Output"), this);
+    m_terminalToggleButton->setCheckable(true);
+    m_terminalToggleButton->setChecked(false);
+    rootLayout->addWidget(m_terminalToggleButton);
+
+    m_terminalOutput = new QTextEdit(this);
+    m_terminalOutput->setReadOnly(true);
+    m_terminalOutput->setVisible(false);
+    m_terminalOutput->setMinimumHeight(160);
+    m_terminalOutput->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    m_terminalOutput->setStyleSheet(QStringLiteral("background-color: #1e1e1e; color: #d4d4d4;"));
+    rootLayout->addWidget(m_terminalOutput);
+
     setCentralWidget(central);
 }
 
 void MainWindow::connectSignals()
 {
     connect(m_browseButton, &QPushButton::clicked, this, &MainWindow::onBrowsePackage);
-    connect(m_loadButton, &QPushButton::clicked, this, &MainWindow::onLoadPackage);
+    connect(m_packagePathEdit, &QLineEdit::returnPressed, this, &MainWindow::onLoadPackage);
     connect(m_installButton, &QPushButton::clicked, this, &MainWindow::onInstallClicked);
     connect(m_removeButton, &QPushButton::clicked, this, &MainWindow::onRemoveClicked);
+    connect(m_terminalToggleButton, &QPushButton::toggled, this, &MainWindow::onTerminalToggled);
 }
 
 void MainWindow::clearPackageView()
@@ -211,6 +243,8 @@ void MainWindow::refreshView()
         m_stateValue->setText(QStringLiteral("Not installed"));
     }
 
+    appendTerminalOutput(m_handler.takeCommandOutput());
+
     updateActionButtons(installed);
 
     if (!depError.isEmpty()) {
@@ -236,7 +270,6 @@ void MainWindow::updateActionButtons(bool isInstalled)
 
     m_installButton->setEnabled(packageLoaded && !isInstalled && !busy);
     m_removeButton->setEnabled(packageLoaded && isInstalled && !busy);
-    m_loadButton->setEnabled(!busy);
     m_browseButton->setEnabled(!busy);
 }
 
@@ -266,6 +299,31 @@ void MainWindow::showCommandFailure(const QString& action, int exitCode, const Q
                               .arg(stdErr.trimmed()));
 }
 
+void MainWindow::appendTerminalOutput(const QString& text)
+{
+    if (!m_terminalOutput || text.trimmed().isEmpty()) {
+        return;
+    }
+
+    m_terminalOutput->moveCursor(QTextCursor::End);
+    if (!m_terminalOutput->toPlainText().isEmpty()) {
+        m_terminalOutput->insertPlainText(QStringLiteral("\n"));
+    }
+    m_terminalOutput->insertPlainText(text.trimmed());
+    m_terminalOutput->moveCursor(QTextCursor::End);
+}
+
+void MainWindow::setTerminalVisible(bool visible)
+{
+    m_terminalOutput->setVisible(visible);
+    m_terminalToggleButton->setText(visible ? QStringLiteral("Hide Terminal Output") : QStringLiteral("Show Terminal Output"));
+}
+
+void MainWindow::onTerminalToggled(bool visible)
+{
+    setTerminalVisible(visible);
+}
+
 bool MainWindow::ensurePackageLoaded()
 {
     if (!m_handler.metadata().packageName.isEmpty()) {
@@ -289,14 +347,20 @@ void MainWindow::startPrivilegedOperation(OperationType type, const QString& com
     }
 
     m_currentOperation = type;
+    m_operationStdOutBuffer.clear();
+    m_operationStdErrBuffer.clear();
     m_operationProcess = new QProcess(this);
 
     connect(m_operationProcess, &QProcess::started, this, &MainWindow::onOperationStarted);
+    connect(m_operationProcess, &QProcess::readyReadStandardOutput, this, &MainWindow::onOperationStdOutReady);
+    connect(m_operationProcess, &QProcess::readyReadStandardError, this, &MainWindow::onOperationStdErrReady);
     connect(m_operationProcess,
             qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this,
             [this](int exitCode, QProcess::ExitStatus) { onOperationFinished(exitCode); });
 
+    appendTerminalOutput(QStringLiteral("[%1] $ %2")
+                             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")), commandLine));
     m_operationProcess->start(QStringLiteral("sh"), {QStringLiteral("-c"), commandLine});
 }
 
@@ -323,12 +387,14 @@ void MainWindow::onLoadPackage()
 
     QString error;
     if (!m_handler.loadPackage(packagePath, &error)) {
+        appendTerminalOutput(m_handler.takeCommandOutput());
         clearPackageView();
         QMessageBox::critical(this, QStringLiteral("Failed to load package"), error);
         statusBar()->showMessage(QStringLiteral("Load failed"), 6000);
         return;
     }
 
+    appendTerminalOutput(m_handler.takeCommandOutput());
     refreshView();
 }
 
@@ -372,10 +438,45 @@ void MainWindow::onOperationStarted()
     setBusy(true, action);
 }
 
+void MainWindow::onOperationStdOutReady()
+{
+    if (!m_operationProcess) {
+        return;
+    }
+
+    const QString chunk = QString::fromLocal8Bit(m_operationProcess->readAllStandardOutput());
+    if (chunk.isEmpty()) {
+        return;
+    }
+
+    m_operationStdOutBuffer.append(chunk);
+    appendTerminalOutput(QStringLiteral("[stdout]\n%1").arg(chunk.trimmed()));
+}
+
+void MainWindow::onOperationStdErrReady()
+{
+    if (!m_operationProcess) {
+        return;
+    }
+
+    const QString chunk = QString::fromLocal8Bit(m_operationProcess->readAllStandardError());
+    if (chunk.isEmpty()) {
+        return;
+    }
+
+    m_operationStdErrBuffer.append(chunk);
+    appendTerminalOutput(QStringLiteral("[stderr]\n%1").arg(chunk.trimmed()));
+}
+
 void MainWindow::onOperationFinished(int exitCode)
 {
-    const QString stdOut = QString::fromLocal8Bit(m_operationProcess->readAllStandardOutput());
-    const QString stdErr = QString::fromLocal8Bit(m_operationProcess->readAllStandardError());
+    if (m_operationProcess) {
+        m_operationStdOutBuffer.append(QString::fromLocal8Bit(m_operationProcess->readAllStandardOutput()));
+        m_operationStdErrBuffer.append(QString::fromLocal8Bit(m_operationProcess->readAllStandardError()));
+    }
+
+    const QString stdOut = m_operationStdOutBuffer;
+    const QString stdErr = m_operationStdErrBuffer;
 
     QString actionVerb;
     if (m_currentOperation == OperationType::Install) {
@@ -385,6 +486,8 @@ void MainWindow::onOperationFinished(int exitCode)
     } else {
         actionVerb = QStringLiteral("Operation");
     }
+
+    appendTerminalOutput(QStringLiteral("[exit] %1").arg(exitCode));
 
     if (exitCode == 0) {
         setBusy(false, QStringLiteral("%1 succeeded").arg(actionVerb));
@@ -396,6 +499,9 @@ void MainWindow::onOperationFinished(int exitCode)
 
     m_currentOperation = OperationType::None;
     updateActionButtons(m_stateValue->text().startsWith(QStringLiteral("Installed")));
+
+    m_operationStdOutBuffer.clear();
+    m_operationStdErrBuffer.clear();
 
     m_operationProcess->deleteLater();
     m_operationProcess = nullptr;

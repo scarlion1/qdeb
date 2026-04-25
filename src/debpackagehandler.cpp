@@ -1,5 +1,6 @@
 #include "debpackagehandler.h"
 
+#include <QDateTime>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
@@ -35,6 +36,42 @@ DebPackageHandler::CommandResult DebPackageHandler::runCommand(const QString& pr
     result.stdOut = QString::fromLocal8Bit(process.readAllStandardOutput());
     result.stdErr = QString::fromLocal8Bit(process.readAllStandardError());
     return result;
+}
+
+QString DebPackageHandler::takeCommandOutput()
+{
+    const QString output = m_commandOutput;
+    m_commandOutput.clear();
+    return output;
+}
+
+void DebPackageHandler::recordCommand(const QString& program, const QStringList& args, const CommandResult& result) const
+{
+    const QString timestamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm:ss"));
+    QString entry = QStringLiteral("[%1] $ %2").arg(timestamp, program);
+    for (const QString& arg : args) {
+        entry.append(' ');
+        entry.append(arg);
+    }
+
+    if (result.startFailed) {
+        entry.append(QStringLiteral("\n[error] Failed to start command: %1").arg(result.stdErr.trimmed()));
+    } else {
+        entry.append(QStringLiteral("\n[exit] %1").arg(result.exitCode));
+        if (!result.stdOut.trimmed().isEmpty()) {
+            entry.append(QStringLiteral("\n[stdout]\n%1").arg(result.stdOut.trimmed()));
+        }
+        if (!result.stdErr.trimmed().isEmpty()) {
+            entry.append(QStringLiteral("\n[stderr]\n%1").arg(result.stdErr.trimmed()));
+        }
+    }
+
+    entry.append(QStringLiteral("\n"));
+
+    if (!m_commandOutput.isEmpty()) {
+        m_commandOutput.append(QStringLiteral("\n"));
+    }
+    m_commandOutput.append(entry);
 }
 
 QString DebPackageHandler::shellQuote(const QString& text)
@@ -112,16 +149,15 @@ QList<DebPackageHandler::ParsedDependency> DebPackageHandler::splitAlternatives(
     return deps;
 }
 
-bool DebPackageHandler::checkSingleDependency(const ParsedDependency& dep, QString* installedVersion, QString* errorMessage)
+bool DebPackageHandler::checkSingleDependency(const ParsedDependency& dep, QString* installedVersion, QString* errorMessage) const
 {
     if (installedVersion) {
         installedVersion->clear();
     }
 
-    CommandResult installed = runCommand(
-        QStringLiteral("dpkg-query"),
-        {QStringLiteral("-W"), QStringLiteral("-f=${Version}"), dep.name},
-        10000);
+    const QStringList installedArgs = {QStringLiteral("-W"), QStringLiteral("-f=${Version}"), dep.name};
+    CommandResult installed = runCommand(QStringLiteral("dpkg-query"), installedArgs, 10000);
+    recordCommand(QStringLiteral("dpkg-query"), installedArgs, installed);
 
     if (installed.startFailed) {
         if (errorMessage) {
@@ -155,10 +191,9 @@ bool DebPackageHandler::checkSingleDependency(const ParsedDependency& dep, QStri
     const QString op = pieces.at(0).trimmed();
     const QString requiredVersion = pieces.at(1).trimmed();
 
-    CommandResult compare = runCommand(
-        QStringLiteral("dpkg"),
-        {QStringLiteral("--compare-versions"), version, op, requiredVersion},
-        10000);
+    const QStringList compareArgs = {QStringLiteral("--compare-versions"), version, op, requiredVersion};
+    CommandResult compare = runCommand(QStringLiteral("dpkg"), compareArgs, 10000);
+    recordCommand(QStringLiteral("dpkg"), compareArgs, compare);
 
     if (compare.startFailed) {
         if (errorMessage) {
@@ -187,7 +222,9 @@ bool DebPackageHandler::canOpenAsDeb(QString* errorMessage) const
         return false;
     }
 
-    CommandResult verify = runCommand(QStringLiteral("dpkg-deb"), {QStringLiteral("-I"), m_packageFilePath}, 10000);
+    const QStringList verifyArgs = {QStringLiteral("-I"), m_packageFilePath};
+    CommandResult verify = runCommand(QStringLiteral("dpkg-deb"), verifyArgs, 10000);
+    recordCommand(QStringLiteral("dpkg-deb"), verifyArgs, verify);
     if (verify.startFailed) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("Failed to execute dpkg-deb: %1").arg(verify.stdErr);
@@ -233,7 +270,9 @@ bool DebPackageHandler::loadPackage(const QString& packageFilePath, QString* err
         return false;
     }
 
-    CommandResult control = runCommand(QStringLiteral("dpkg-deb"), {QStringLiteral("-f"), m_packageFilePath}, 10000);
+    const QStringList controlArgs = {QStringLiteral("-f"), m_packageFilePath};
+    CommandResult control = runCommand(QStringLiteral("dpkg-deb"), controlArgs, 10000);
+    recordCommand(QStringLiteral("dpkg-deb"), controlArgs, control);
     if (control.startFailed) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("Failed to execute dpkg-deb: %1").arg(control.stdErr);
@@ -340,7 +379,9 @@ QStringList DebPackageHandler::listFiles(QString* errorMessage) const
 {
     QStringList files;
 
-    CommandResult content = runCommand(QStringLiteral("dpkg-deb"), {QStringLiteral("-c"), m_packageFilePath}, 20000);
+    const QStringList contentArgs = {QStringLiteral("-c"), m_packageFilePath};
+    CommandResult content = runCommand(QStringLiteral("dpkg-deb"), contentArgs, 20000);
+    recordCommand(QStringLiteral("dpkg-deb"), contentArgs, content);
     if (content.startFailed) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("Failed to execute dpkg-deb: %1").arg(content.stdErr);
@@ -387,10 +428,9 @@ bool DebPackageHandler::isInstalled(QString* installedVersion, QString* errorMes
         return false;
     }
 
-    CommandResult query = runCommand(
-        QStringLiteral("dpkg-query"),
-        {QStringLiteral("-W"), QStringLiteral("-f=${Version}"), m_metadata.packageName},
-        10000);
+    const QStringList queryArgs = {QStringLiteral("-W"), QStringLiteral("-f=${Version}"), m_metadata.packageName};
+    CommandResult query = runCommand(QStringLiteral("dpkg-query"), queryArgs, 10000);
+    recordCommand(QStringLiteral("dpkg-query"), queryArgs, query);
 
     if (query.startFailed) {
         if (errorMessage) {
