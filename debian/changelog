@@ -1,0 +1,7 @@
+qdeb (1.0.0) unstable; urgency=medium
+
+  * Initial Debian package release.
+  * Add full desktop integration (desktop entry, MIME registration, icons).
+  * Add maintainer scripts to refresh desktop, MIME, and icon caches.
+
+ -- scarlion1 <scarlion1@users.noreply.github.com>  Sun, 03 May 2026 12:00:00 -0700

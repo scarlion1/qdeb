@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
-project(QDeb VERSION 0.1.0 LANGUAGES CXX)
+project(QDeb VERSION 1.0.0 LANGUAGES CXX)
+
+include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,4 +32,18 @@ target_link_libraries(qdeb PRIVATE Qt6::Core Qt6::Widgets)
 
 target_compile_options(qdeb PRIVATE -Wall -Wextra -Wpedantic)
 
-install(TARGETS qdeb RUNTIME DESTINATION bin)
+install(TARGETS qdeb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES qdeb.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES mime/qdeb.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages)
+
+foreach(size 16 32 48 64 128 256)
+    install(
+        FILES icons/hicolor/${size}x${size}/apps/qdeb.png
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps
+    )
+endforeach()
+
+install(
+    FILES icons/hicolor/scalable/apps/qdeb.svg
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+)

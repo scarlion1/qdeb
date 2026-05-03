@@ -1,0 +1,16 @@
+Source: qdeb
+Section: kde
+Priority: optional
+Maintainer: scarlion1 <scarlion1@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), cmake, pkg-config, qt6-base-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/scarlion1/qdeb
+
+Package: qdeb
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, dpkg, apt, pkexec
+Description: Qt6-based Debian package installer for KDE
+ QDeb is a Qt6/KDE desktop application for installing local Debian package
+ files. It provides package metadata inspection, dependency status checks,
+ package content listing, and install/remove workflows.

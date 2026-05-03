@@ -1,0 +1,10 @@
+debian/tmp/usr/bin/qdeb usr/bin/
+debian/tmp/usr/share/applications/qdeb.desktop usr/share/applications/
+debian/tmp/usr/share/mime/packages/qdeb.xml usr/share/mime/packages/
+debian/tmp/usr/share/icons/hicolor/16x16/apps/qdeb.png usr/share/icons/hicolor/16x16/apps/
+debian/tmp/usr/share/icons/hicolor/32x32/apps/qdeb.png usr/share/icons/hicolor/32x32/apps/
+debian/tmp/usr/share/icons/hicolor/48x48/apps/qdeb.png usr/share/icons/hicolor/48x48/apps/
+debian/tmp/usr/share/icons/hicolor/64x64/apps/qdeb.png usr/share/icons/hicolor/64x64/apps/
+debian/tmp/usr/share/icons/hicolor/128x128/apps/qdeb.png usr/share/icons/hicolor/128x128/apps/
+debian/tmp/usr/share/icons/hicolor/256x256/apps/qdeb.png usr/share/icons/hicolor/256x256/apps/
+debian/tmp/usr/share/icons/hicolor/scalable/apps/qdeb.svg usr/share/icons/hicolor/scalable/apps/
