@@ -18,7 +18,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(const QString& startupPackagePath = QString(), QWidget* parent = nullptr);
 
 private slots:
     void onBrowsePackage();
@@ -42,6 +42,7 @@ private:
     void createUi();
     void connectSignals();
     void clearPackageView();
+    bool loadPackageFromPath(const QString& packagePath, bool showErrors = true);
     void refreshView();
     void updateActionButtons(bool isInstalled);
     void setBusy(bool busy, const QString& message = {});

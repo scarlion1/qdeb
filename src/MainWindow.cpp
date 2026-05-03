@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -19,17 +20,23 @@
 #include <QTableWidget>
 #include <QTextCursor>
 #include <QTextEdit>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QWidget>
 
-MainWindow::MainWindow(QWidget* parent)
+MainWindow::MainWindow(const QString& startupPackagePath, QWidget* parent)
     : QMainWindow(parent)
 {
     createUi();
     connectSignals();
     clearPackageView();
     statusBar()->showMessage(QStringLiteral("Ready"));
+
+    if (!startupPackagePath.trimmed().isEmpty()) {
+        m_packagePathEdit->setText(startupPackagePath);
+        QTimer::singleShot(0, this, &MainWindow::onLoadPackage);
+    }
 }
 
 void MainWindow::createUi()
@@ -187,6 +194,56 @@ void MainWindow::clearPackageView()
     m_filesTree->clear();
 
     updateActionButtons(false);
+}
+
+bool MainWindow::loadPackageFromPath(const QString& packagePath, bool showErrors)
+{
+    const QFileInfo packageInfo(packagePath);
+    if (!packageInfo.exists() || !packageInfo.isFile()) {
+        const QString error = QStringLiteral("The specified file does not exist: %1").arg(packagePath);
+        clearPackageView();
+        statusBar()->showMessage(QStringLiteral("Load failed"), 6000);
+        if (showErrors) {
+            QMessageBox::critical(this, QStringLiteral("Failed to load package"), error);
+        }
+        return false;
+    }
+
+    if (!packageInfo.isReadable()) {
+        const QString error = QStringLiteral("The specified file is not readable: %1").arg(packagePath);
+        clearPackageView();
+        statusBar()->showMessage(QStringLiteral("Load failed"), 6000);
+        if (showErrors) {
+            QMessageBox::critical(this, QStringLiteral("Failed to load package"), error);
+        }
+        return false;
+    }
+
+    if (packageInfo.suffix().compare(QStringLiteral("deb"), Qt::CaseInsensitive) != 0) {
+        const QString error = QStringLiteral("The selected file is not a .deb package: %1").arg(packagePath);
+        clearPackageView();
+        statusBar()->showMessage(QStringLiteral("Load failed"), 6000);
+        if (showErrors) {
+            QMessageBox::warning(this, QStringLiteral("Invalid package file"), error);
+        }
+        return false;
+    }
+
+    QString error;
+    if (!m_handler.loadPackage(packageInfo.absoluteFilePath(), &error)) {
+        appendTerminalOutput(m_handler.takeCommandOutput());
+        clearPackageView();
+        statusBar()->showMessage(QStringLiteral("Load failed"), 6000);
+        if (showErrors) {
+            QMessageBox::critical(this, QStringLiteral("Failed to load package"), error);
+        }
+        return false;
+    }
+
+    m_packagePathEdit->setText(packageInfo.absoluteFilePath());
+    appendTerminalOutput(m_handler.takeCommandOutput());
+    refreshView();
+    return true;
 }
 
 void MainWindow::refreshView()
@@ -385,17 +442,7 @@ void MainWindow::onLoadPackage()
         return;
     }
 
-    QString error;
-    if (!m_handler.loadPackage(packagePath, &error)) {
-        appendTerminalOutput(m_handler.takeCommandOutput());
-        clearPackageView();
-        QMessageBox::critical(this, QStringLiteral("Failed to load package"), error);
-        statusBar()->showMessage(QStringLiteral("Load failed"), 6000);
-        return;
-    }
-
-    appendTerminalOutput(m_handler.takeCommandOutput());
-    refreshView();
+    loadPackageFromPath(packagePath);
 }
 
 void MainWindow::onInstallClicked()
