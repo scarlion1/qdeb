@@ -40,6 +40,26 @@ This design allows adding a future `RpmPackageHandler` with minimal UI refactori
 - Qt6 development packages (`Qt6::Core`, `Qt6::Widgets`)
 - System tools: `dpkg-deb`, `dpkg-query`, `dpkg`, `apt-get`, `pkexec`
 
+## Supported Platforms / Compatibility
+
+QDeb is packaged as a **Debian `.deb`** and targets Debian-based distributions where Qt6 is available in the default or enabled repositories.
+
+Expected support baseline:
+
+- **Debian 12+**
+- **Ubuntu 22.04+**
+- **Linux Mint 21+** (Ubuntu 22.04 base)
+- Other Ubuntu/Debian derivatives (Pop!_OS, KDE neon, etc.) with equivalent package availability
+
+Main compatibility constraint:
+
+- **Qt6 availability** (`qt6-base-dev` for build environments, Qt6 runtime libraries for users)
+
+Notes:
+
+- The package is built with standard Debian tooling (`debhelper`, `dpkg-buildpackage`) and avoids Ubuntu-only package names.
+- Binary compatibility across distributions still depends on ABI/runtime library versions in the target distro.
+
 Example dependency installation (Debian/Ubuntu):
 
 ```bash

@@ -1,8 +1,11 @@
+# Packaging compatibility note:
+# The package is intended for Debian-based distributions with Qt6 (qt6-base-dev >= 6.2),
+# including Debian 12+, Ubuntu 22.04+, Linux Mint 21+, and derivatives with equivalent repos.
 Source: qdeb
 Section: kde
 Priority: optional
 Maintainer: scarlion1 <scarlion1@users.noreply.github.com>
-Build-Depends: debhelper-compat (= 13), cmake, pkg-config, qt6-base-dev
+Build-Depends: debhelper-compat (= 13), cmake (>= 3.16), pkg-config, qt6-base-dev (>= 6.2~)
 Standards-Version: 4.7.0
 Rules-Requires-Root: no
 Homepage: https://github.com/scarlion1/qdeb
