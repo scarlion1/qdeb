@@ -47,3 +47,15 @@ install(
     FILES icons/hicolor/scalable/apps/qdeb.svg
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
 )
+
+# Optional non-root sanity checks for the pure parsing helpers.
+option(QDEB_BUILD_TESTS "Build QDeb unit/sanity tests" OFF)
+if(QDEB_BUILD_TESTS)
+    enable_testing()
+    add_executable(qdeb_tests
+        tests/test_state_parsing.cpp
+        src/debpackagehandler.cpp
+    )
+    target_link_libraries(qdeb_tests PRIVATE Qt6::Core)
+    add_test(NAME qdeb_state_parsing COMMAND qdeb_tests)
+endif()

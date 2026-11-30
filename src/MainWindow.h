@@ -46,7 +46,8 @@ private:
     void refreshView();
     void updateActionButtons(bool isInstalled);
     void setBusy(bool busy, const QString& message = {});
-    void showCommandFailure(const QString& action, int exitCode, const QString& stdOut, const QString& stdErr);
+    void presentFailureDialog(OperationType type, const QString& action, int exitCode,
+                              const QString& stdOut, const QString& stdErr);
     void appendTerminalOutput(const QString& text);
     void setTerminalVisible(bool visible);
 
@@ -55,6 +56,7 @@ private:
 
     DebPackageHandler m_handler;
     QString m_installedVersion;
+    bool m_packageInstalled = false;
 
     QLineEdit* m_packagePathEdit = nullptr;
     QPushButton* m_browseButton = nullptr;

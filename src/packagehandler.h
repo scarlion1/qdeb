@@ -12,6 +12,22 @@ struct DependencyStatus {
     bool satisfied = false;
 };
 
+enum class InstallationState {
+    NotInstalled,
+    Installed,
+    ConfigFilesRemain,
+    HalfInstalled,
+    Unknown
+};
+
+struct InstallationInfo {
+    InstallationState state = InstallationState::NotInstalled;
+    QString version;     // Installed version (only meaningful when installed).
+    QString statusField; // Raw dpkg "Status" field, e.g. "install ok installed".
+    QString stateText;   // Human-readable description for the UI.
+    bool installed = false; // True only when status is "install ok installed" and version is non-empty.
+};
+
 struct PackageMetadata {
     QString packageName;
     QString version;
@@ -39,6 +55,7 @@ public:
     virtual QList<DependencyStatus> checkDependencies(QString* errorMessage) const = 0;
     virtual QStringList listFiles(QString* errorMessage) const = 0;
     virtual bool isInstalled(QString* installedVersion, QString* errorMessage) const = 0;
+    virtual InstallationInfo installationInfo(QString* errorMessage) const = 0;
     virtual QString packageFilePath() const = 0;
 
     virtual QString installCommand() const = 0;

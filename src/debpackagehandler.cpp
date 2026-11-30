@@ -417,18 +417,35 @@ QStringList DebPackageHandler::listFiles(QString* errorMessage) const
 
 bool DebPackageHandler::isInstalled(QString* installedVersion, QString* errorMessage) const
 {
+    const InstallationInfo info = installationInfo(errorMessage);
     if (installedVersion) {
-        installedVersion->clear();
+        *installedVersion = info.installed ? info.version : QString();
     }
+    return info.installed;
+}
+
+InstallationInfo DebPackageHandler::installationInfo(QString* errorMessage) const
+{
+    if (errorMessage) {
+        errorMessage->clear();
+    }
+
+    InstallationInfo info;
 
     if (m_metadata.packageName.isEmpty()) {
         if (errorMessage) {
             *errorMessage = QStringLiteral("No package loaded.");
         }
-        return false;
+        info.state = InstallationState::Unknown;
+        info.stateText = QStringLiteral("No package loaded");
+        return info;
     }
 
-    const QStringList queryArgs = {QStringLiteral("-W"), QStringLiteral("-f=${Version}"), m_metadata.packageName};
+    // Query both the Status and Version fields so success is determined by the
+    // real dpkg state, not merely by a non-empty version string.
+    const QStringList queryArgs = {QStringLiteral("-W"),
+                                   QStringLiteral("-f=${Status}\t${Version}"),
+                                   m_metadata.packageName};
     CommandResult query = runCommand(QStringLiteral("dpkg-query"), queryArgs, 10000);
     recordCommand(QStringLiteral("dpkg-query"), queryArgs, query);
 
@@ -436,18 +453,106 @@ bool DebPackageHandler::isInstalled(QString* installedVersion, QString* errorMes
         if (errorMessage) {
             *errorMessage = query.stdErr;
         }
-        return false;
+        info.state = InstallationState::Unknown;
+        info.stateText = QStringLiteral("Unknown");
+        return info;
     }
 
+    // dpkg-query exits non-zero when the package is completely unknown.
     if (query.exitCode != 0) {
-        return false;
+        info.state = InstallationState::NotInstalled;
+        info.stateText = QStringLiteral("Not installed");
+        return info;
     }
 
-    if (installedVersion) {
-        *installedVersion = query.stdOut.trimmed();
+    const QString out = query.stdOut.trimmed();
+    const int tabIndex = out.indexOf('\t');
+    const QString statusField = (tabIndex >= 0 ? out.left(tabIndex) : out).trimmed();
+    const QString version = tabIndex >= 0 ? out.mid(tabIndex + 1).trimmed() : QString();
+
+    return classifyStatus(statusField, version);
+}
+
+InstallationInfo DebPackageHandler::classifyStatus(const QString& statusField, const QString& version)
+{
+    InstallationInfo info;
+    info.statusField = statusField;
+    info.version = version;
+
+    // The Status field has the form "<want> <error> <status>", e.g. "install ok installed".
+    const QStringList parts = statusField.split(' ', Qt::SkipEmptyParts);
+    const QString currentStatus = parts.isEmpty() ? QString() : parts.last();
+
+    if (statusField == QStringLiteral("install ok installed") && !version.isEmpty()) {
+        info.state = InstallationState::Installed;
+        info.installed = true;
+        info.stateText = QStringLiteral("Installed (%1)").arg(version);
+    } else if (currentStatus == QStringLiteral("config-files")) {
+        info.state = InstallationState::ConfigFilesRemain;
+        info.stateText = QStringLiteral("Not installed (config files remain)");
+    } else if (currentStatus == QStringLiteral("not-installed")) {
+        info.state = InstallationState::NotInstalled;
+        info.stateText = QStringLiteral("Not installed");
+    } else if (currentStatus == QStringLiteral("half-installed")
+               || currentStatus == QStringLiteral("unpacked")
+               || currentStatus == QStringLiteral("half-configured")
+               || currentStatus == QStringLiteral("triggers-awaited")
+               || currentStatus == QStringLiteral("triggers-pending")) {
+        info.state = InstallationState::HalfInstalled;
+        info.stateText = QStringLiteral("Not fully installed (%1)").arg(currentStatus);
+    } else {
+        info.state = InstallationState::NotInstalled;
+        info.stateText = statusField.isEmpty()
+                             ? QStringLiteral("Not installed")
+                             : QStringLiteral("Not installed (%1)").arg(statusField);
     }
 
-    return true;
+    return info;
+}
+
+DebPackageHandler::InstallErrorInfo DebPackageHandler::parseInstallError(const QString& stdErr)
+{
+    InstallErrorInfo info;
+    if (stdErr.trimmed().isEmpty()) {
+        return info;
+    }
+
+    // Detect a file-overwrite conflict, e.g.:
+    //   trying to overwrite '/usr/share/applications/x.desktop', which is also in package foo (1.2.3)
+    // Handles both the modern form ("... in package foo 1.2.3") and the older
+    // parenthesised form ("... in package foo (1.2.3)"). The version is optional.
+    static const QRegularExpression overwriteRegex(
+        R"(trying to overwrite '([^']+)', which is also in package ([A-Za-z0-9.+:~-]+)(?:\s*\(?([0-9][^)\s]*)\)?)?)");
+    const QRegularExpressionMatch match = overwriteRegex.match(stdErr);
+    if (match.hasMatch()) {
+        info.hasFileConflict = true;
+        info.conflictFile = match.captured(1).trimmed();
+        info.conflictPackage = match.captured(2).trimmed();
+        info.conflictPackageVersion = match.captured(3).trimmed();
+    }
+
+    const QStringList lines = stdErr.split('\n');
+    for (const QString& rawLine : lines) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty()) {
+            continue;
+        }
+
+        if (line.contains(QStringLiteral("error processing archive"), Qt::CaseInsensitive)
+            || line.contains(QStringLiteral("Errors were encountered"), Qt::CaseInsensitive)) {
+            info.archiveError = true;
+        }
+
+        if (line.startsWith(QStringLiteral("dpkg:"))
+            || line.startsWith(QStringLiteral("E:"))
+            || line.contains(QStringLiteral("error processing"), Qt::CaseInsensitive)
+            || line.contains(QStringLiteral("trying to overwrite"), Qt::CaseInsensitive)
+            || line.contains(QStringLiteral("Errors were encountered"), Qt::CaseInsensitive)) {
+            info.relevantLines.append(line);
+        }
+    }
+
+    return info;
 }
 
 QString DebPackageHandler::packageFilePath() const
@@ -461,8 +566,16 @@ QString DebPackageHandler::installCommand() const
         return {};
     }
 
-    // Use apt-get -f install for dependency fixes after direct dpkg install.
-    return QStringLiteral("pkexec sh -c \"dpkg -i %1 || apt-get install -f -y\"")
+    // Run dpkg -i and capture its exit code. Only run `apt-get install -f -y`
+    // when dpkg fails (to resolve dependency problems), and propagate dpkg's
+    // exit code so a genuine failure (e.g. a file conflict) is not masked by a
+    // successful apt-get run. The package path is passed as a positional
+    // argument ($1) rather than interpolated into the script, avoiding shell
+    // injection. Whether the package truly ended up installed is verified
+    // separately in the UI via dpkg-query.
+    return QStringLiteral(
+               "pkexec sh -c 'dpkg -i \"$1\"; rc=$?; "
+               "if [ \"$rc\" -ne 0 ]; then apt-get install -f -y; fi; exit \"$rc\"' sh %1")
         .arg(shellQuote(m_packageFilePath));
 }
 

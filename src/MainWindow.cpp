@@ -193,6 +193,8 @@ void MainWindow::clearPackageView()
     m_dependenciesTable->setRowCount(0);
     m_filesTree->clear();
 
+    m_packageInstalled = false;
+    m_installedVersion.clear();
     updateActionButtons(false);
 }
 
@@ -293,12 +295,11 @@ void MainWindow::refreshView()
     }
 
     QString installErr;
-    const bool installed = m_handler.isInstalled(&m_installedVersion, &installErr);
-    if (installed) {
-        m_stateValue->setText(QStringLiteral("Installed (%1)").arg(m_installedVersion));
-    } else {
-        m_stateValue->setText(QStringLiteral("Not installed"));
-    }
+    const InstallationInfo installInfo = m_handler.installationInfo(&installErr);
+    const bool installed = installInfo.installed;
+    m_packageInstalled = installed;
+    m_installedVersion = installed ? installInfo.version : QString();
+    m_stateValue->setText(installInfo.stateText);
 
     appendTerminalOutput(m_handler.takeCommandOutput());
 
@@ -342,18 +343,59 @@ void MainWindow::setBusy(bool busy, const QString& message)
         }
     }
 
-    updateActionButtons(!m_installedVersion.isEmpty() && m_stateValue->text().startsWith(QStringLiteral("Installed")));
+    updateActionButtons(m_packageInstalled);
 }
 
-void MainWindow::showCommandFailure(const QString& action, int exitCode, const QString& stdOut, const QString& stdErr)
+void MainWindow::presentFailureDialog(OperationType type, const QString& action, int exitCode,
+                                      const QString& stdOut, const QString& stdErr)
 {
-    QMessageBox::critical(this,
-                          QStringLiteral("%1 failed").arg(action),
-                          QStringLiteral("%1 failed with exit code %2\n\nStdout:\n%3\n\nStderr:\n%4")
-                              .arg(action)
-                              .arg(exitCode)
-                              .arg(stdOut.trimmed())
-                              .arg(stdErr.trimmed()));
+    const QString title = QStringLiteral("%1 failed").arg(action);
+    QString message;
+
+    // pkexec returns 126 when authorization fails or the prompt is dismissed,
+    // and 127 when the helper cannot be executed. In both cases the actual
+    // operation never ran.
+    if (exitCode == 126 || exitCode == 127) {
+        message = QStringLiteral(
+                      "Authentication was cancelled or failed, so the operation did not run.\n\n"
+                      "Administrator privileges are required to %1 packages. Please try again "
+                      "and confirm the authentication prompt.")
+                      .arg(type == OperationType::Remove ? QStringLiteral("remove") : QStringLiteral("install"));
+        QMessageBox::critical(this, title, message);
+        return;
+    }
+
+    const DebPackageHandler::InstallErrorInfo err = DebPackageHandler::parseInstallError(stdErr);
+
+    if (err.hasFileConflict) {
+        const QString packageWithVersion =
+            err.conflictPackageVersion.isEmpty()
+                ? err.conflictPackage
+                : QStringLiteral("%1 (%2)").arg(err.conflictPackage, err.conflictPackageVersion);
+        message = QStringLiteral(
+                      "The package could not be installed because it tries to overwrite a file "
+                      "that is already owned by another package.\n\n"
+                      "Conflicting file:\n  %1\n\n"
+                      "Already provided by package:\n  %2\n\n"
+                      "You can remove the package '%3' first and then retry the installation.")
+                      .arg(err.conflictFile, packageWithVersion, err.conflictPackage);
+    } else if (!err.relevantLines.isEmpty()) {
+        message = QStringLiteral("%1 failed with exit code %2.\n\nDetails:\n%3")
+                      .arg(action)
+                      .arg(exitCode)
+                      .arg(err.relevantLines.join(QStringLiteral("\n")));
+    } else {
+        QString detail = stdErr.trimmed();
+        if (detail.isEmpty()) {
+            detail = stdOut.trimmed();
+        }
+        if (detail.isEmpty()) {
+            detail = QStringLiteral("No additional output was produced.");
+        }
+        message = QStringLiteral("%1 failed with exit code %2.\n\n%3").arg(action).arg(exitCode).arg(detail);
+    }
+
+    QMessageBox::critical(this, title, message);
 }
 
 void MainWindow::appendTerminalOutput(const QString& text)
@@ -525,10 +567,12 @@ void MainWindow::onOperationFinished(int exitCode)
     const QString stdOut = m_operationStdOutBuffer;
     const QString stdErr = m_operationStdErrBuffer;
 
+    const OperationType operation = m_currentOperation;
+
     QString actionVerb;
-    if (m_currentOperation == OperationType::Install) {
+    if (operation == OperationType::Install) {
         actionVerb = QStringLiteral("Install");
-    } else if (m_currentOperation == OperationType::Remove) {
+    } else if (operation == OperationType::Remove) {
         actionVerb = QStringLiteral("Remove");
     } else {
         actionVerb = QStringLiteral("Operation");
@@ -536,20 +580,51 @@ void MainWindow::onOperationFinished(int exitCode)
 
     appendTerminalOutput(QStringLiteral("[exit] %1").arg(exitCode));
 
-    if (exitCode == 0) {
-        setBusy(false, QStringLiteral("%1 succeeded").arg(actionVerb));
-        refreshView();
-    } else {
-        setBusy(false, QStringLiteral("%1 failed").arg(actionVerb));
-        showCommandFailure(actionVerb, exitCode, stdOut, stdErr);
+    // Clear the operation state and tear down the process before re-querying so
+    // that refreshView() re-enables the buttons and reflects the real state.
+    m_currentOperation = OperationType::None;
+    if (m_operationProcess) {
+        m_operationProcess->deleteLater();
+        m_operationProcess = nullptr;
     }
 
-    m_currentOperation = OperationType::None;
-    updateActionButtons(m_stateValue->text().startsWith(QStringLiteral("Installed")));
+    // Re-verify the actual installation state from dpkg rather than trusting the
+    // exit code: apt-get -f can exit 0 without the package being installed.
+    refreshView();
+    const bool installedNow = m_packageInstalled;
+
+    bool success = false;
+    if (operation == OperationType::Install) {
+        success = installedNow;
+    } else if (operation == OperationType::Remove) {
+        success = !installedNow;
+    } else {
+        success = (exitCode == 0);
+    }
+
+    // Authentication problems mean the operation never actually ran.
+    const bool authFailure = (exitCode == 126 || exitCode == 127);
+
+    if (success && !authFailure) {
+        appendTerminalOutput(QStringLiteral("[result] %1 succeeded").arg(actionVerb));
+        setBusy(false, QStringLiteral("%1 succeeded").arg(actionVerb));
+    } else {
+        QString reason;
+        if (authFailure) {
+            reason = QStringLiteral("authentication cancelled or failed");
+        } else if (operation == OperationType::Install) {
+            reason = QStringLiteral("package is not installed after the operation");
+        } else if (operation == OperationType::Remove) {
+            reason = QStringLiteral("package is still installed after the operation");
+        } else {
+            reason = QStringLiteral("exit code %1").arg(exitCode);
+        }
+
+        appendTerminalOutput(QStringLiteral("[result] %1 FAILED: %2").arg(actionVerb, reason));
+        setBusy(false, QStringLiteral("%1 failed").arg(actionVerb));
+        presentFailureDialog(operation, actionVerb, exitCode, stdOut, stdErr);
+    }
 
     m_operationStdOutBuffer.clear();
     m_operationStdErrBuffer.clear();
-
-    m_operationProcess->deleteLater();
-    m_operationProcess = nullptr;
 }
