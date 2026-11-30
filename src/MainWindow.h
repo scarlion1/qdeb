@@ -52,11 +52,15 @@ private:
     void setTerminalVisible(bool visible);
 
     bool ensurePackageLoaded();
-    void startPrivilegedOperation(OperationType type, const QString& commandLine);
+    void startPrivilegedOperation(OperationType type, const QStringList& argv);
 
     DebPackageHandler m_handler;
     QString m_installedVersion;
     bool m_packageInstalled = false;
+    // Action offered by the Install button (Install/Upgrade/Reinstall/Downgrade),
+    // and the one captured when the running operation was started.
+    DebPackageHandler::InstallAction m_installAction = DebPackageHandler::InstallAction::Install;
+    DebPackageHandler::InstallAction m_runningInstallAction = DebPackageHandler::InstallAction::Install;
 
     QLineEdit* m_packagePathEdit = nullptr;
     QPushButton* m_browseButton = nullptr;

@@ -116,6 +116,88 @@ int main()
         check(!err.relevantLines.isEmpty(), "generic: relevant lines captured");
     }
 
+    // 9. Combined stdout+stderr: apt errors on stdout, only W: warnings on stderr.
+    {
+        const QString stdOut = QStringLiteral(
+            "Reading package lists...\n"
+            "The following packages have unmet dependencies:\n"
+            " foo : Depends: libbar (>= 2.0) but it is not installable\n");
+        const QString stdErr = QStringLiteral(
+            "W: Download is performed unsandboxed as root as file '/tmp/foo.deb' couldn't be accessed by user '_apt'.\n"
+            "E: Unable to correct problems, you have held broken packages.\n");
+        const DebPackageHandler::InstallErrorInfo err =
+            DebPackageHandler::parseInstallError(stdOut + QStringLiteral("\n") + stdErr);
+        check(!err.relevantLines.isEmpty(), "combined: relevant lines captured");
+        check(err.relevantLines.contains(QStringLiteral("E: Unable to correct problems, you have held broken packages.")),
+              "combined: E: line kept");
+        check(err.relevantLines.contains(QStringLiteral("foo : Depends: libbar (>= 2.0) but it is not installable")),
+              "combined: stdout dependency line kept");
+        bool hasWarning = false;
+        for (const QString& line : err.relevantLines) {
+            hasWarning = hasWarning || line.startsWith(QStringLiteral("W:"));
+        }
+        check(!hasWarning, "combined: W: lines ignored when errors present");
+    }
+
+    // 10. Only warnings present: they are used as a fallback.
+    {
+        const DebPackageHandler::InstallErrorInfo err =
+            DebPackageHandler::parseInstallError(QStringLiteral("W: something odd happened\n"));
+        check(err.relevantLines.size() == 1, "warnings-only: warning shown as fallback");
+    }
+
+    // 11. File conflict reported on stdout (via apt) is still detected in combined text.
+    {
+        const QString stdOut = QStringLiteral(
+            "Unpacking da-desktop (2.5.4) ...\n"
+            "dpkg: error processing archive /var/tmp/abacusai-app_2.5.4_amd64.deb (--unpack):\n"
+            " trying to overwrite '/usr/share/applications/abacusai-desktop.desktop', which is also in "
+            "package abacusai-app 1.106.21603\n");
+        const QString stdErr = QStringLiteral("W: Download is performed unsandboxed as root\n"
+                                              "E: Sub-process /usr/bin/dpkg returned an error code (1)\n");
+        const DebPackageHandler::InstallErrorInfo err =
+            DebPackageHandler::parseInstallError(stdOut + QStringLiteral("\n") + stdErr);
+        check(err.hasFileConflict, "combined conflict: detected");
+        check(err.conflictPackage == QStringLiteral("abacusai-app"), "combined conflict: package name");
+    }
+
+    // 12. Action selection from version comparison (pure mapping).
+    {
+        using A = DebPackageHandler::InstallAction;
+        check(DebPackageHandler::actionFromComparison(false, 1) == A::Install, "action: not installed -> Install");
+        check(DebPackageHandler::actionFromComparison(true, 1) == A::Upgrade, "action: newer -> Upgrade");
+        check(DebPackageHandler::actionFromComparison(true, 0) == A::Reinstall, "action: equal -> Reinstall");
+        check(DebPackageHandler::actionFromComparison(true, -1) == A::Downgrade, "action: older -> Downgrade");
+        check(DebPackageHandler::actionLabel(A::Upgrade) == QStringLiteral("Upgrade"), "label: Upgrade");
+        check(DebPackageHandler::actionLabel(A::Install) == QStringLiteral("Install"), "label: Install");
+    }
+
+    // 13. dpkg --compare-versions backed comparison and end-to-end action selection.
+    {
+        using A = DebPackageHandler::InstallAction;
+        check(DebPackageHandler::compareVersions(QStringLiteral("2.5.4"), QStringLiteral("1.106.21603")) == 1,
+              "compare: 2.5.4 > 1.106.21603");
+        check(DebPackageHandler::compareVersions(QStringLiteral("1.0~rc1"), QStringLiteral("1.0")) == -1,
+              "compare: 1.0~rc1 < 1.0");
+        check(DebPackageHandler::compareVersions(QStringLiteral("1:1.0"), QStringLiteral("2.0")) == 1,
+              "compare: epoch 1:1.0 > 2.0");
+        check(DebPackageHandler::compareVersions(QStringLiteral("1.0"), QStringLiteral("1.0")) == 0,
+              "compare: equal");
+
+        const InstallationInfo installed =
+            DebPackageHandler::classifyStatus(QStringLiteral("install ok installed"), QStringLiteral("2.0-1"));
+        const InstallationInfo residual =
+            DebPackageHandler::classifyStatus(QStringLiteral("deinstall ok config-files"), QStringLiteral("2.0-1"));
+        check(DebPackageHandler::determineInstallAction(QStringLiteral("2.1-1"), installed) == A::Upgrade,
+              "determine: newer .deb -> Upgrade");
+        check(DebPackageHandler::determineInstallAction(QStringLiteral("2.0-1"), installed) == A::Reinstall,
+              "determine: same .deb -> Reinstall");
+        check(DebPackageHandler::determineInstallAction(QStringLiteral("1.9-1"), installed) == A::Downgrade,
+              "determine: older .deb -> Downgrade");
+        check(DebPackageHandler::determineInstallAction(QStringLiteral("1.9-1"), residual) == A::Install,
+              "determine: config-files only -> Install");
+    }
+
     if (g_failures == 0) {
         std::printf("\nAll sanity checks passed.\n");
         return 0;

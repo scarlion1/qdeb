@@ -195,6 +195,7 @@ void MainWindow::clearPackageView()
 
     m_packageInstalled = false;
     m_installedVersion.clear();
+    m_installAction = DebPackageHandler::InstallAction::Install;
     updateActionButtons(false);
 }
 
@@ -299,6 +300,7 @@ void MainWindow::refreshView()
     const bool installed = installInfo.installed;
     m_packageInstalled = installed;
     m_installedVersion = installed ? installInfo.version : QString();
+    m_installAction = DebPackageHandler::determineInstallAction(meta.version, installInfo);
     m_stateValue->setText(installInfo.stateText);
 
     appendTerminalOutput(m_handler.takeCommandOutput());
@@ -326,7 +328,9 @@ void MainWindow::updateActionButtons(bool isInstalled)
     const bool packageLoaded = !m_handler.metadata().packageName.isEmpty();
     const bool busy = m_currentOperation != OperationType::None;
 
-    m_installButton->setEnabled(packageLoaded && !isInstalled && !busy);
+    // Installed packages can still be upgraded, reinstalled or downgraded.
+    m_installButton->setText(DebPackageHandler::actionLabel(m_installAction));
+    m_installButton->setEnabled(packageLoaded && !busy);
     m_removeButton->setEnabled(packageLoaded && isInstalled && !busy);
     m_browseButton->setEnabled(!busy);
 }
@@ -360,12 +364,14 @@ void MainWindow::presentFailureDialog(OperationType type, const QString& action,
                       "Authentication was cancelled or failed, so the operation did not run.\n\n"
                       "Administrator privileges are required to %1 packages. Please try again "
                       "and confirm the authentication prompt.")
-                      .arg(type == OperationType::Remove ? QStringLiteral("remove") : QStringLiteral("install"));
+                      .arg(type == OperationType::Remove ? QStringLiteral("remove") : action.toLower());
         QMessageBox::critical(this, title, message);
         return;
     }
 
-    const DebPackageHandler::InstallErrorInfo err = DebPackageHandler::parseInstallError(stdErr);
+    // apt-get writes most errors to stdout; stderr often only holds W: warnings.
+    const DebPackageHandler::InstallErrorInfo err =
+        DebPackageHandler::parseInstallError(stdOut + QStringLiteral("\n") + stdErr);
 
     if (err.hasFileConflict) {
         const QString packageWithVersion =
@@ -433,9 +439,9 @@ bool MainWindow::ensurePackageLoaded()
     return false;
 }
 
-void MainWindow::startPrivilegedOperation(OperationType type, const QString& commandLine)
+void MainWindow::startPrivilegedOperation(OperationType type, const QStringList& argv)
 {
-    if (commandLine.trimmed().isEmpty()) {
+    if (argv.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("Invalid operation"), QStringLiteral("No valid backend command is available."));
         return;
     }
@@ -457,10 +463,21 @@ void MainWindow::startPrivilegedOperation(OperationType type, const QString& com
             qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this,
             [this](int exitCode, QProcess::ExitStatus) { onOperationFinished(exitCode); });
+    // Without a shell wrapper, a missing program never emits finished(); report it instead.
+    connect(m_operationProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && m_operationProcess) {
+            m_operationStdErrBuffer.append(
+                QStringLiteral("E: Failed to start command: %1\n").arg(m_operationProcess->errorString()));
+            appendTerminalOutput(QStringLiteral("[error] Failed to start command: %1").arg(m_operationProcess->errorString()));
+            onOperationFinished(-1);
+        }
+    });
 
     appendTerminalOutput(QStringLiteral("[%1] $ %2")
-                             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")), commandLine));
-    m_operationProcess->start(QStringLiteral("sh"), {QStringLiteral("-c"), commandLine});
+                             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")),
+                                  DebPackageHandler::displayCommandLine(argv)));
+    // Arguments go straight to the process (no shell), so paths need no quoting.
+    m_operationProcess->start(argv.first(), argv.mid(1));
 }
 
 void MainWindow::onBrowsePackage()
@@ -493,15 +510,23 @@ void MainWindow::onInstallClicked()
         return;
     }
 
+    const DebPackageHandler::InstallAction action = m_installAction;
+    const QString label = DebPackageHandler::actionLabel(action);
+    const PackageMetadata meta = m_handler.metadata();
+    const QString versionInfo = (action == DebPackageHandler::InstallAction::Install)
+                                    ? QStringLiteral(" (%1)").arg(meta.version)
+                                    : QStringLiteral(" (installed %1, package %2)").arg(m_installedVersion, meta.version);
+
     if (QMessageBox::question(this,
-                              QStringLiteral("Install package"),
-                              QStringLiteral("Install package '%1'?\n\nThis action may require administrator privileges.")
-                                  .arg(m_handler.metadata().packageName))
+                              QStringLiteral("%1 package").arg(label),
+                              QStringLiteral("%1 package '%2'%3?\n\nThis action may require administrator privileges.")
+                                  .arg(label, meta.packageName, versionInfo))
         != QMessageBox::Yes) {
         return;
     }
 
-    startPrivilegedOperation(OperationType::Install, m_handler.installCommand());
+    m_runningInstallAction = action;
+    startPrivilegedOperation(OperationType::Install, m_handler.installArguments(action));
 }
 
 void MainWindow::onRemoveClicked()
@@ -518,12 +543,28 @@ void MainWindow::onRemoveClicked()
         return;
     }
 
-    startPrivilegedOperation(OperationType::Remove, m_handler.removeCommand());
+    startPrivilegedOperation(OperationType::Remove, m_handler.removeArguments());
 }
 
 void MainWindow::onOperationStarted()
 {
-    const QString action = (m_currentOperation == OperationType::Install) ? QStringLiteral("Installing...") : QStringLiteral("Removing...");
+    QString action = QStringLiteral("Removing...");
+    if (m_currentOperation == OperationType::Install) {
+        switch (m_runningInstallAction) {
+        case DebPackageHandler::InstallAction::Upgrade:
+            action = QStringLiteral("Upgrading...");
+            break;
+        case DebPackageHandler::InstallAction::Reinstall:
+            action = QStringLiteral("Reinstalling...");
+            break;
+        case DebPackageHandler::InstallAction::Downgrade:
+            action = QStringLiteral("Downgrading...");
+            break;
+        case DebPackageHandler::InstallAction::Install:
+            action = QStringLiteral("Installing...");
+            break;
+        }
+    }
     setBusy(true, action);
 }
 
@@ -571,7 +612,7 @@ void MainWindow::onOperationFinished(int exitCode)
 
     QString actionVerb;
     if (operation == OperationType::Install) {
-        actionVerb = QStringLiteral("Install");
+        actionVerb = DebPackageHandler::actionLabel(m_runningInstallAction);
     } else if (operation == OperationType::Remove) {
         actionVerb = QStringLiteral("Remove");
     } else {
@@ -589,13 +630,19 @@ void MainWindow::onOperationFinished(int exitCode)
     }
 
     // Re-verify the actual installation state from dpkg rather than trusting the
-    // exit code: apt-get -f can exit 0 without the package being installed.
+    // exit code alone.
     refreshView();
     const bool installedNow = m_packageInstalled;
+    const QString expectedVersion = m_handler.metadata().version;
+    // After any install/upgrade/reinstall/downgrade the installed version must
+    // match the .deb; an old version left in place is a failure. The exit code
+    // is also required, since a failed reinstall leaves the same version behind.
+    const bool versionMatches =
+        installedNow && DebPackageHandler::compareVersions(m_installedVersion, expectedVersion) == 0;
 
     bool success = false;
     if (operation == OperationType::Install) {
-        success = installedNow;
+        success = versionMatches && exitCode == 0;
     } else if (operation == OperationType::Remove) {
         success = !installedNow;
     } else {
@@ -612,8 +659,12 @@ void MainWindow::onOperationFinished(int exitCode)
         QString reason;
         if (authFailure) {
             reason = QStringLiteral("authentication cancelled or failed");
-        } else if (operation == OperationType::Install) {
+        } else if (operation == OperationType::Install && !installedNow) {
             reason = QStringLiteral("package is not installed after the operation");
+        } else if (operation == OperationType::Install && !versionMatches) {
+            reason = QStringLiteral("installed version is %1, expected %2").arg(m_installedVersion, expectedVersion);
+        } else if (operation == OperationType::Install) {
+            reason = QStringLiteral("exit code %1").arg(exitCode);
         } else if (operation == OperationType::Remove) {
             reason = QStringLiteral("package is still installed after the operation");
         } else {

@@ -20,6 +20,31 @@ public:
 
     QString takeCommandOutput();
 
+    // What installing the loaded .deb would do relative to the installed version.
+    enum class InstallAction {
+        Install,
+        Upgrade,
+        Reinstall,
+        Downgrade
+    };
+
+    // Argument vectors (argv[0] is the program) for the privileged operations.
+    // Passed directly to QProcess, so no shell quoting is involved.
+    QStringList installArguments(InstallAction action) const;
+    QStringList removeArguments() const;
+
+    // Shell-quoted rendering of an argument vector, for display only.
+    static QString displayCommandLine(const QStringList& argv);
+
+    // Compare two Debian versions with `dpkg --compare-versions`.
+    // Returns -1 if a < b, 0 if equal, 1 if a > b.
+    static int compareVersions(const QString& a, const QString& b);
+    // Map installed state + comparison result (.deb vs installed) to an action. Pure.
+    static InstallAction actionFromComparison(bool installed, int debVsInstalled);
+    // Determine the action for a .deb version against the current installation state.
+    static InstallAction determineInstallAction(const QString& debVersion, const InstallationInfo& info);
+    static QString actionLabel(InstallAction action);
+
     // Result of parsing dpkg/apt error output from a failed install.
     struct InstallErrorInfo {
         bool hasFileConflict = false;     // "trying to overwrite ... which is also in package ..."
@@ -29,7 +54,10 @@ public:
         bool archiveError = false;        // "error processing archive" / "Errors were encountered".
         QStringList relevantLines;        // Significant dpkg/apt error lines for display.
     };
-    static InstallErrorInfo parseInstallError(const QString& stdErr);
+    // Expects the combined stdout + stderr of the operation, since apt-get
+    // writes many errors to stdout. "W:" warnings are ignored when real
+    // "E:"/"dpkg:" error lines are present.
+    static InstallErrorInfo parseInstallError(const QString& output);
 
     // Classify a dpkg "Status" field (e.g. "install ok installed") and version
     // into an InstallationInfo. Pure function, exposed for testing.

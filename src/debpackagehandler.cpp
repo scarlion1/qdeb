@@ -444,7 +444,7 @@ InstallationInfo DebPackageHandler::installationInfo(QString* errorMessage) cons
     // Query both the Status and Version fields so success is determined by the
     // real dpkg state, not merely by a non-empty version string.
     const QStringList queryArgs = {QStringLiteral("-W"),
-                                   QStringLiteral("-f=${Status}\t${Version}"),
+                                   QStringLiteral("-f=${Status}\t${Version}\n"),
                                    m_metadata.packageName};
     CommandResult query = runCommand(QStringLiteral("dpkg-query"), queryArgs, 10000);
     recordCommand(QStringLiteral("dpkg-query"), queryArgs, query);
@@ -510,10 +510,10 @@ InstallationInfo DebPackageHandler::classifyStatus(const QString& statusField, c
     return info;
 }
 
-DebPackageHandler::InstallErrorInfo DebPackageHandler::parseInstallError(const QString& stdErr)
+DebPackageHandler::InstallErrorInfo DebPackageHandler::parseInstallError(const QString& output)
 {
     InstallErrorInfo info;
-    if (stdErr.trimmed().isEmpty()) {
+    if (output.trimmed().isEmpty()) {
         return info;
     }
 
@@ -523,7 +523,7 @@ DebPackageHandler::InstallErrorInfo DebPackageHandler::parseInstallError(const Q
     // parenthesised form ("... in package foo (1.2.3)"). The version is optional.
     static const QRegularExpression overwriteRegex(
         R"(trying to overwrite '([^']+)', which is also in package ([A-Za-z0-9.+:~-]+)(?:\s*\(?([0-9][^)\s]*)\)?)?)");
-    const QRegularExpressionMatch match = overwriteRegex.match(stdErr);
+    const QRegularExpressionMatch match = overwriteRegex.match(output);
     if (match.hasMatch()) {
         info.hasFileConflict = true;
         info.conflictFile = match.captured(1).trimmed();
@@ -531,7 +531,12 @@ DebPackageHandler::InstallErrorInfo DebPackageHandler::parseInstallError(const Q
         info.conflictPackageVersion = match.captured(3).trimmed();
     }
 
-    const QStringList lines = stdErr.split('\n');
+    // apt dependency problems ("pkg : Depends: foo but it is not installable").
+    static const QRegularExpression unmetDepRegex(
+        R"(^\S+\s*:\s*(?:Pre-Depends|Depends|Breaks|Conflicts):)");
+
+    QStringList warningLines;
+    const QStringList lines = output.split('\n');
     for (const QString& rawLine : lines) {
         const QString line = rawLine.trimmed();
         if (line.isEmpty()) {
@@ -547,12 +552,89 @@ DebPackageHandler::InstallErrorInfo DebPackageHandler::parseInstallError(const Q
             || line.startsWith(QStringLiteral("E:"))
             || line.contains(QStringLiteral("error processing"), Qt::CaseInsensitive)
             || line.contains(QStringLiteral("trying to overwrite"), Qt::CaseInsensitive)
-            || line.contains(QStringLiteral("Errors were encountered"), Qt::CaseInsensitive)) {
+            || line.contains(QStringLiteral("Errors were encountered"), Qt::CaseInsensitive)
+            || line.contains(QStringLiteral("unmet dependencies"), Qt::CaseInsensitive)
+            || unmetDepRegex.match(line).hasMatch()) {
             info.relevantLines.append(line);
+        } else if (line.startsWith(QStringLiteral("W:"))) {
+            warningLines.append(line);
         }
     }
 
+    // Harmless warnings (e.g. apt's unsandboxed _apt download notice) are only
+    // shown when nothing more significant was found.
+    if (info.relevantLines.isEmpty()) {
+        info.relevantLines = warningLines;
+    }
+
     return info;
+}
+
+int DebPackageHandler::compareVersions(const QString& a, const QString& b)
+{
+    if (a == b) {
+        return 0;
+    }
+
+    const auto test = [&](const char* op) {
+        const CommandResult r = runCommand(QStringLiteral("dpkg"),
+                                           {QStringLiteral("--compare-versions"), a, QString::fromLatin1(op), b},
+                                           10000);
+        return !r.startFailed && r.exitCode == 0;
+    };
+
+    if (test("eq")) {
+        return 0;
+    }
+    return test("gt") ? 1 : -1;
+}
+
+DebPackageHandler::InstallAction DebPackageHandler::actionFromComparison(bool installed, int debVsInstalled)
+{
+    if (!installed) {
+        return InstallAction::Install;
+    }
+    if (debVsInstalled > 0) {
+        return InstallAction::Upgrade;
+    }
+    if (debVsInstalled == 0) {
+        return InstallAction::Reinstall;
+    }
+    return InstallAction::Downgrade;
+}
+
+DebPackageHandler::InstallAction DebPackageHandler::determineInstallAction(const QString& debVersion,
+                                                                           const InstallationInfo& info)
+{
+    if (!info.installed) {
+        return InstallAction::Install;
+    }
+    return actionFromComparison(true, compareVersions(debVersion, info.version));
+}
+
+QString DebPackageHandler::actionLabel(InstallAction action)
+{
+    switch (action) {
+    case InstallAction::Upgrade:
+        return QStringLiteral("Upgrade");
+    case InstallAction::Reinstall:
+        return QStringLiteral("Reinstall");
+    case InstallAction::Downgrade:
+        return QStringLiteral("Downgrade");
+    case InstallAction::Install:
+        break;
+    }
+    return QStringLiteral("Install");
+}
+
+QString DebPackageHandler::displayCommandLine(const QStringList& argv)
+{
+    static const QRegularExpression safeRegex(QStringLiteral(R"(^[A-Za-z0-9_@%+=:,./-]+$)"));
+    QStringList parts;
+    for (const QString& arg : argv) {
+        parts.append(safeRegex.match(arg).hasMatch() ? arg : shellQuote(arg));
+    }
+    return parts.join(' ');
 }
 
 QString DebPackageHandler::packageFilePath() const
@@ -560,30 +642,50 @@ QString DebPackageHandler::packageFilePath() const
     return m_packageFilePath;
 }
 
-QString DebPackageHandler::installCommand() const
+QStringList DebPackageHandler::installArguments(InstallAction action) const
 {
     if (m_packageFilePath.isEmpty()) {
         return {};
     }
 
-    // Run dpkg -i and capture its exit code. Only run `apt-get install -f -y`
-    // when dpkg fails (to resolve dependency problems), and propagate dpkg's
-    // exit code so a genuine failure (e.g. a file conflict) is not masked by a
-    // successful apt-get run. The package path is passed as a positional
-    // argument ($1) rather than interpolated into the script, avoiding shell
-    // injection. Whether the package truly ended up installed is verified
-    // separately in the UI via dpkg-query.
-    return QStringLiteral(
-               "pkexec sh -c 'dpkg -i \"$1\"; rc=$?; "
-               "if [ \"$rc\" -ne 0 ]; then apt-get install -f -y; fi; exit \"$rc\"' sh %1")
-        .arg(shellQuote(m_packageFilePath));
+    // apt-get resolves dependencies and installs the local file in one step.
+    // The path must be absolute (start with '/') so apt treats it as a file
+    // rather than a package name. Whether the package truly ended up installed
+    // at the expected version is verified separately in the UI via dpkg-query.
+    QStringList argv = {QStringLiteral("pkexec"),
+                        QStringLiteral("env"),
+                        QStringLiteral("DEBIAN_FRONTEND=noninteractive"),
+                        QStringLiteral("apt-get"),
+                        QStringLiteral("install"),
+                        QStringLiteral("-y"),
+                        QStringLiteral("--allow-downgrades"),
+                        QStringLiteral("-o"),
+                        QStringLiteral("Dpkg::Options::=--force-confdef"),
+                        QStringLiteral("-o"),
+                        QStringLiteral("Dpkg::Options::=--force-confold")};
+    if (action == InstallAction::Reinstall) {
+        argv.append(QStringLiteral("--reinstall"));
+    }
+    argv.append(QFileInfo(m_packageFilePath).absoluteFilePath());
+    return argv;
 }
 
-QString DebPackageHandler::removeCommand() const
+QStringList DebPackageHandler::removeArguments() const
 {
     if (m_metadata.packageName.isEmpty()) {
         return {};
     }
 
-    return QStringLiteral("pkexec apt-get remove -y %1").arg(shellQuote(m_metadata.packageName));
+    return {QStringLiteral("pkexec"), QStringLiteral("apt-get"), QStringLiteral("remove"), QStringLiteral("-y"),
+            m_metadata.packageName};
+}
+
+QString DebPackageHandler::installCommand() const
+{
+    return displayCommandLine(installArguments(InstallAction::Install));
+}
+
+QString DebPackageHandler::removeCommand() const
+{
+    return displayCommandLine(removeArguments());
 }
