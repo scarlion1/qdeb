@@ -22,3 +22,16 @@ License: MIT
  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
  DEALINGS IN THE SOFTWARE.
+
+Files: icons/qdeb.svg icons/qdeb_*.png icons/hicolor/*
+Copyright: 2026 scarlion1
+ 1999 Software in the Public Interest, Inc. (Debian Open Use Logo swirl)
+License: LGPL-3+ or CC-BY-SA-3.0
+ The cube artwork is by scarlion1. The swirl on the left face is the Debian
+ Open Use Logo (https://www.debian.org/logos/), used unmodified apart from
+ colour and an affine transform, under the logo's LGPL-3+ / CC-BY-SA-3.0
+ terms. Debian is a registered trademark owned by Software in the Public
+ Interest, Inc.
+ .
+ On Debian systems, the full text of the GNU Lesser General Public License
+ version 3 can be found in /usr/share/common-licenses/LGPL-3.
