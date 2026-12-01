@@ -9,7 +9,10 @@ struct DependencyStatus {
     QString name;
     QString versionConstraint;
     QString installedVersion;
+    QString providedBy;          // Installed package satisfying it via Provides (empty if real package).
     bool satisfied = false;
+    bool versionMismatch = false; // Installed, but no installed version satisfies the constraint.
+    bool unparsed = false;        // The dependency text could not be parsed.
 };
 
 enum class InstallationState {

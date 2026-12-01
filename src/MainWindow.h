@@ -12,6 +12,7 @@ class QTableWidget;
 class QTreeWidget;
 class QProgressBar;
 class QProcess;
+class QSplitter;
 class QTextEdit;
 
 class MainWindow : public QMainWindow {
@@ -86,6 +87,8 @@ private:
 
     QPushButton* m_terminalToggleButton = nullptr;
     QTextEdit* m_terminalOutput = nullptr;
+    QSplitter* m_splitter = nullptr;
+    int m_terminalHeight = 200; // Last visible terminal height, restored when shown again.
 
     QProcess* m_operationProcess = nullptr;
     QString m_operationStdOutBuffer;

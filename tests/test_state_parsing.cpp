@@ -198,6 +198,109 @@ int main()
               "determine: config-files only -> Install");
     }
 
+    // 14. Dependency resolution against a canned dpkg database.
+    {
+        using D = DebPackageHandler;
+        const QString dbText = QStringLiteral(
+            "libgtk-3-0\tun \t\t\n"                                                  // known, not installed
+            "libgtk-3-0t64\tii \t3.24.43-5\tlibgtk-3-0 (= 3.24.43-5)\n"            // t64 versioned provide
+            "libatspi2.0-0\tpn \t\t\n"
+            "libatspi2.0-0t64\tii \t2.54.0-1\tlibatspi2.0-0\n"                       // unversioned provide
+            "libnotify4\tii \t0.8.9-1\t\n"
+            "oldlib\trc \t1.0-1\t\n"                                                 // config-files only
+            "brokenlib\tiF \t1.0-1\t\n"                                              // half-configured
+            "heldlib\thi \t2.0-1\t\n"                                                // on hold, installed
+            "mta-pkg\tii \t4.0\tmail-transport-agent, default-mta\n"
+            "libc6\tii \t2.40-1\t\n"
+            "libc6\tun \t\t\n");                                                     // second arch instance
+        const D::PackageDatabase db = D::parsePackageDatabase(dbText);
+        const D::VersionPredicate cmp = [](const QString& v, const QString& op, const QString& req) {
+            const int c = D::compareVersions(v, req);
+            if (op == QStringLiteral(">=")) return c >= 0;
+            if (op == QStringLiteral("<=")) return c <= 0;
+            if (op == QStringLiteral(">>")) return c > 0;
+            if (op == QStringLiteral("<<")) return c < 0;
+            return c == 0;
+        };
+
+        check(D::isInstalledStatusAbbrev(QStringLiteral("ii ")), "abbrev: ii installed");
+        check(D::isInstalledStatusAbbrev(QStringLiteral("hi ")), "abbrev: hi installed");
+        check(!D::isInstalledStatusAbbrev(QStringLiteral("rc ")), "abbrev: rc not installed");
+        check(!D::isInstalledStatusAbbrev(QStringLiteral("un ")), "abbrev: un not installed");
+        check(!D::isInstalledStatusAbbrev(QStringLiteral("iF ")), "abbrev: iF not installed");
+        check(!D::isInstalledStatusAbbrev(QStringLiteral("iiR")), "abbrev: reinst-required not installed");
+
+        const QList<D::ProvidesEntry> prov =
+            D::parseProvides(QStringLiteral("foo (= 1.2), bar, baz:any (=3)"));
+        check(prov.size() == 3, "provides: three entries");
+        check(prov.value(0).name == QStringLiteral("foo") && prov.value(0).version == QStringLiteral("1.2"),
+              "provides: versioned entry");
+        check(prov.value(1).name == QStringLiteral("bar") && prov.value(1).version.isEmpty(),
+              "provides: unversioned entry");
+        check(prov.value(2).name == QStringLiteral("baz") && prov.value(2).version == QStringLiteral("3"),
+              "provides: arch-qualified entry");
+
+        DependencyStatus s = D::resolveDependencyGroup(QStringLiteral("libgtk-3-0"), db, cmp);
+        check(s.satisfied && s.providedBy == QStringLiteral("libgtk-3-0t64"),
+              "dep: libgtk-3-0 satisfied via t64 provider");
+        check(s.installedVersion == QStringLiteral("3.24.43-5"), "dep: provided version shown");
+
+        s = D::resolveDependencyGroup(QStringLiteral("libgtk-3-0 (>= 3.24)"), db, cmp);
+        check(s.satisfied, "dep: versioned dep satisfied by versioned provide");
+
+        s = D::resolveDependencyGroup(QStringLiteral("libgtk-3-0 (>= 4.0)"), db, cmp);
+        check(!s.satisfied && s.versionMismatch, "dep: versioned provide too old -> mismatch");
+
+        s = D::resolveDependencyGroup(QStringLiteral("libatspi2.0-0"), db, cmp);
+        check(s.satisfied && s.providedBy == QStringLiteral("libatspi2.0-0t64")
+                  && s.installedVersion == QStringLiteral("2.54.0-1"),
+              "dep: unversioned provide satisfies unversioned dep");
+
+        s = D::resolveDependencyGroup(QStringLiteral("libatspi2.0-0 (>= 2.0)"), db, cmp);
+        check(!s.satisfied, "dep: unversioned provide does NOT satisfy versioned dep");
+
+        s = D::resolveDependencyGroup(QStringLiteral("libnotify4 (>= 0.7)"), db, cmp);
+        check(s.satisfied && s.providedBy.isEmpty() && s.installedVersion == QStringLiteral("0.8.9-1"),
+              "dep: real installed package satisfies");
+
+        s = D::resolveDependencyGroup(QStringLiteral("libnotify4 (>= 1.0)"), db, cmp);
+        check(!s.satisfied && s.versionMismatch, "dep: real package too old -> mismatch");
+
+        s = D::resolveDependencyGroup(QStringLiteral("oldlib"), db, cmp);
+        check(!s.satisfied && !s.versionMismatch, "dep: config-files only -> missing");
+
+        s = D::resolveDependencyGroup(QStringLiteral("brokenlib"), db, cmp);
+        check(!s.satisfied, "dep: half-configured -> not satisfied");
+
+        s = D::resolveDependencyGroup(QStringLiteral("heldlib"), db, cmp);
+        check(s.satisfied, "dep: held installed package satisfies");
+
+        s = D::resolveDependencyGroup(QStringLiteral("nonexistent"), db, cmp);
+        check(!s.satisfied && !s.versionMismatch, "dep: unknown package -> missing");
+
+        s = D::resolveDependencyGroup(QStringLiteral("exim4 | mail-transport-agent"), db, cmp);
+        check(s.satisfied && s.name == QStringLiteral("mail-transport-agent")
+                  && s.providedBy == QStringLiteral("mta-pkg"),
+              "dep: alternative satisfied via provider");
+
+        s = D::resolveDependencyGroup(QStringLiteral("nope1 | nope2"), db, cmp);
+        check(!s.satisfied && s.name == QStringLiteral("nope1"), "dep: no alternative -> missing, first shown");
+
+        s = D::resolveDependencyGroup(QStringLiteral("libc6 (>= 2.34)"), db, cmp);
+        check(s.satisfied, "dep: multi-arch duplicate prefers installed instance");
+
+        s = D::resolveDependencyGroup(QStringLiteral("python3:any (>=2.40)"), db, cmp);
+        check(!s.unparsed, "dep: arch qualifier and unspaced constraint parse");
+
+        QString op;
+        QString ver;
+        check(D::splitConstraint(QStringLiteral(">=2.0"), &op, &ver) && op == QStringLiteral(">=")
+                  && ver == QStringLiteral("2.0"),
+              "constraint: unspaced");
+        check(D::splitConstraint(QStringLiteral("> 1"), &op, &ver) && op == QStringLiteral(">="),
+              "constraint: obsolete > maps to >=");
+    }
+
     if (g_failures == 0) {
         std::printf("\nAll sanity checks passed.\n");
         return 0;

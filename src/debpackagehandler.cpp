@@ -131,7 +131,8 @@ QList<QString> DebPackageHandler::splitDependencyGroups(const QString& dependenc
 QList<DebPackageHandler::ParsedDependency> DebPackageHandler::splitAlternatives(const QString& dependencyGroup)
 {
     QList<ParsedDependency> deps;
-    static const QRegularExpression depRegex(R"(^\s*([A-Za-z0-9.+-]+)(?:\s*\(([^)]+)\))?\s*$)");
+    // An optional architecture qualifier (e.g. "python3:any") is accepted and ignored.
+    static const QRegularExpression depRegex(R"(^\s*([A-Za-z0-9.+-]+)(?::[A-Za-z0-9-]+)?(?:\s*\(([^)]+)\))?\s*$)");
 
     for (const QString& alt : dependencyGroup.split('|', Qt::SkipEmptyParts)) {
         const QString trimmed = alt.trimmed();
@@ -149,60 +150,241 @@ QList<DebPackageHandler::ParsedDependency> DebPackageHandler::splitAlternatives(
     return deps;
 }
 
-bool DebPackageHandler::checkSingleDependency(const ParsedDependency& dep, QString* installedVersion, QString* errorMessage) const
+bool DebPackageHandler::isInstalledStatusAbbrev(const QString& abbrev)
 {
-    if (installedVersion) {
-        installedVersion->clear();
+    // Second character is the current status; 'i' = installed. First is the
+    // selection ('i' install, 'h' hold); a third char, if not blank, flags an error.
+    if (abbrev.size() < 2 || abbrev.at(1) != QLatin1Char('i')) {
+        return false;
     }
+    const QChar want = abbrev.at(0);
+    if (want != QLatin1Char('i') && want != QLatin1Char('h')) {
+        return false;
+    }
+    return abbrev.size() < 3 || abbrev.at(2).isSpace();
+}
 
-    const QStringList installedArgs = {QStringLiteral("-W"), QStringLiteral("-f=${Version}"), dep.name};
-    CommandResult installed = runCommand(QStringLiteral("dpkg-query"), installedArgs, 10000);
-    recordCommand(QStringLiteral("dpkg-query"), installedArgs, installed);
+QList<DebPackageHandler::ProvidesEntry> DebPackageHandler::parseProvides(const QString& providesField)
+{
+    QList<ProvidesEntry> entries;
+    static const QRegularExpression entryRegex(
+        R"(^\s*([A-Za-z0-9.+-]+)(?::[A-Za-z0-9-]+)?(?:\s*\(\s*=\s*([^)\s]+)\s*\))?\s*$)");
 
-    if (installed.startFailed) {
-        if (errorMessage) {
-            *errorMessage = installed.stdErr;
+    for (const QString& part : providesField.split(',', Qt::SkipEmptyParts)) {
+        const QRegularExpressionMatch match = entryRegex.match(part);
+        if (!match.hasMatch()) {
+            continue;
         }
+        ProvidesEntry entry;
+        entry.name = match.captured(1);
+        entry.version = match.captured(2);
+        entries.append(entry);
+    }
+    return entries;
+}
+
+DebPackageHandler::PackageDatabase DebPackageHandler::parsePackageDatabase(const QString& dpkgQueryOutput)
+{
+    PackageDatabase db;
+    QList<InstalledPackage> records;
+
+    for (const QString& line : dpkgQueryOutput.split('\n')) {
+        const QStringList fields = line.split('\t');
+        if (fields.size() < 4) {
+            // A folded Provides field continues on the next line.
+            if (!records.isEmpty() && !line.trimmed().isEmpty()) {
+                records.last().provides.append(parseProvides(line));
+            }
+            continue;
+        }
+
+        InstalledPackage pkg;
+        pkg.name = fields.at(0).trimmed();
+        pkg.statusAbbrev = fields.at(1);
+        pkg.version = fields.at(2).trimmed();
+        pkg.provides = parseProvides(fields.mid(3).join(QLatin1Char(',')));
+        pkg.installed = isInstalledStatusAbbrev(pkg.statusAbbrev) && !pkg.version.isEmpty();
+        if (!pkg.name.isEmpty()) {
+            records.append(pkg);
+        }
+    }
+
+    for (const InstalledPackage& pkg : records) {
+        // Multi-arch packages may be listed once per architecture; prefer the installed instance.
+        const auto existing = db.packages.constFind(pkg.name);
+        if (existing == db.packages.constEnd() || (!existing->installed && pkg.installed)) {
+            db.packages.insert(pkg.name, pkg);
+        }
+
+        if (!pkg.installed) {
+            continue;
+        }
+        for (const ProvidesEntry& entry : pkg.provides) {
+            db.providers[entry.name].append({pkg.name, pkg.version, entry.version});
+        }
+    }
+
+    return db;
+}
+
+bool DebPackageHandler::splitConstraint(const QString& constraint, QString* op, QString* version)
+{
+    static const QRegularExpression constraintRegex(R"(^\s*(<<|<=|>=|>>|=|<|>)\s*(\S+)\s*$)");
+    const QRegularExpressionMatch match = constraintRegex.match(constraint);
+    if (!match.hasMatch()) {
         return false;
     }
 
-    if (installed.exitCode != 0) {
-        return false;
+    QString relation = match.captured(1);
+    // Obsolete "<" and ">" mean "<=" and ">=" in Debian policy.
+    if (relation == QStringLiteral("<")) {
+        relation = QStringLiteral("<=");
+    } else if (relation == QStringLiteral(">")) {
+        relation = QStringLiteral(">=");
+    }
+    if (op) {
+        *op = relation;
+    }
+    if (version) {
+        *version = match.captured(2);
+    }
+    return true;
+}
+
+DebPackageHandler::DependencyMatch DebPackageHandler::matchDependency(const ParsedDependency& dep,
+                                                                       const PackageDatabase& db,
+                                                                       const VersionPredicate& satisfies)
+{
+    DependencyMatch result;
+
+    QString op;
+    QString required;
+    const bool versioned = !dep.versionConstraint.isEmpty();
+    // An unparseable constraint is treated as unversioned rather than failing.
+    const bool hasConstraint = versioned && splitConstraint(dep.versionConstraint, &op, &required);
+
+    // 1. A real package with that name, which must actually be installed.
+    const auto pkgIt = db.packages.constFind(dep.name);
+    if (pkgIt != db.packages.constEnd() && pkgIt->installed) {
+        result.installedVersion = pkgIt->version;
+        if (!hasConstraint || satisfies(pkgIt->version, op, required)) {
+            result.satisfied = true;
+            return result;
+        }
+        result.versionMismatch = true;
     }
 
-    const QString version = installed.stdOut.trimmed();
-    if (installedVersion) {
-        *installedVersion = version;
+    // 2. Installed packages that Provide it. Per Debian policy, a versioned
+    //    dependency can only be satisfied by a versioned Provides.
+    const auto provIt = db.providers.constFind(dep.name);
+    if (provIt != db.providers.constEnd()) {
+        for (const ProviderRef& provider : *provIt) {
+            bool ok = false;
+            if (!hasConstraint) {
+                ok = true;
+            } else if (!provider.providedVersion.isEmpty()) {
+                ok = satisfies(provider.providedVersion, op, required);
+            }
+
+            if (ok) {
+                result.satisfied = true;
+                result.versionMismatch = false;
+                result.providedBy = provider.packageName;
+                result.installedVersion =
+                    provider.providedVersion.isEmpty() ? provider.packageVersion : provider.providedVersion;
+                return result;
+            }
+
+            if (!result.versionMismatch) {
+                result.versionMismatch = true;
+                result.providedBy = provider.packageName;
+                result.installedVersion =
+                    provider.providedVersion.isEmpty() ? provider.packageVersion : provider.providedVersion;
+            }
+        }
     }
 
-    if (dep.versionConstraint.isEmpty()) {
-        return true;
+    return result;
+}
+
+DependencyStatus DebPackageHandler::resolveDependencyGroup(const QString& group, const PackageDatabase& db,
+                                                           const VersionPredicate& satisfies)
+{
+    DependencyStatus status;
+    status.raw = group;
+
+    const QList<ParsedDependency> alternatives = splitAlternatives(group);
+    if (alternatives.isEmpty()) {
+        status.name = group;
+        status.versionConstraint = QStringLiteral("(unparsed)");
+        status.unparsed = true;
+        return status;
     }
 
-    QStringList pieces = dep.versionConstraint.split(' ', Qt::SkipEmptyParts);
-    if (pieces.size() != 2) {
-        pieces = dep.versionConstraint.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+    status.name = alternatives.first().name;
+    status.versionConstraint = alternatives.first().versionConstraint;
+
+    bool haveMismatch = false;
+    for (const ParsedDependency& dep : alternatives) {
+        const DependencyMatch match = matchDependency(dep, db, satisfies);
+        if (match.satisfied) {
+            status.name = dep.name;
+            status.versionConstraint = dep.versionConstraint;
+            status.installedVersion = match.installedVersion;
+            status.providedBy = match.providedBy;
+            status.satisfied = true;
+            status.versionMismatch = false;
+            return status;
+        }
+        if (match.versionMismatch && !haveMismatch) {
+            haveMismatch = true;
+            status.name = dep.name;
+            status.versionConstraint = dep.versionConstraint;
+            status.installedVersion = match.installedVersion;
+            status.providedBy = match.providedBy;
+            status.versionMismatch = true;
+        }
     }
 
-    if (pieces.size() != 2) {
-        return true;
+    return status;
+}
+
+DebPackageHandler::PackageDatabase DebPackageHandler::loadPackageDatabase(QString* errorMessage) const
+{
+    // One query for the whole database instead of one per dependency.
+    const QStringList args = {QStringLiteral("-W"),
+                              QStringLiteral("-f=${Package}\t${db:Status-Abbrev}\t${Version}\t${Provides}\n")};
+    CommandResult query = runCommand(QStringLiteral("dpkg-query"), args, 30000);
+
+    // Log a summary rather than thousands of package lines.
+    CommandResult logged = query;
+    if (!query.startFailed) {
+        logged.stdOut = QStringLiteral("(%1 package records read)").arg(query.stdOut.count('\n'));
+    }
+    recordCommand(QStringLiteral("dpkg-query"), args, logged);
+
+    if (query.startFailed) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Failed to execute dpkg-query: %1").arg(query.stdErr);
+        }
+        return {};
+    }
+    if (query.exitCode != 0 && query.stdOut.trimmed().isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("dpkg-query failed: %1").arg(query.stdErr.trimmed());
+        }
+        return {};
     }
 
-    const QString op = pieces.at(0).trimmed();
-    const QString requiredVersion = pieces.at(1).trimmed();
+    return parsePackageDatabase(query.stdOut);
+}
 
-    const QStringList compareArgs = {QStringLiteral("--compare-versions"), version, op, requiredVersion};
-    CommandResult compare = runCommand(QStringLiteral("dpkg"), compareArgs, 10000);
+bool DebPackageHandler::versionSatisfies(const QString& version, const QString& op, const QString& required) const
+{
+    const QStringList compareArgs = {QStringLiteral("--compare-versions"), version, op, required};
+    const CommandResult compare = runCommand(QStringLiteral("dpkg"), compareArgs, 10000);
     recordCommand(QStringLiteral("dpkg"), compareArgs, compare);
-
-    if (compare.startFailed) {
-        if (errorMessage) {
-            *errorMessage = compare.stdErr;
-        }
-        return false;
-    }
-
-    return compare.exitCode == 0;
+    return !compare.startFailed && compare.exitCode == 0;
 }
 
 bool DebPackageHandler::canOpenAsDeb(QString* errorMessage) const
@@ -308,9 +490,9 @@ PackageMetadata DebPackageHandler::metadata() const
 QList<DependencyStatus> DebPackageHandler::checkDependencies(QString* errorMessage) const
 {
     QList<DependencyStatus> statuses;
+    QString ignoredError;
     if (!errorMessage) {
-        QString tmp;
-        errorMessage = &tmp;
+        errorMessage = &ignoredError;
     }
     errorMessage->clear();
 
@@ -318,58 +500,19 @@ QList<DependencyStatus> DebPackageHandler::checkDependencies(QString* errorMessa
         m_metadata.preDepends.isEmpty() ? m_metadata.depends
                                         : QStringLiteral("%1, %2").arg(m_metadata.preDepends, m_metadata.depends);
 
-    for (const QString& group : splitDependencyGroups(mergedDepends)) {
-        DependencyStatus status;
-        status.raw = group;
+    const QList<QString> groups = splitDependencyGroups(mergedDepends);
+    if (groups.isEmpty()) {
+        return statuses;
+    }
 
-        const QList<ParsedDependency> alternatives = splitAlternatives(group);
-        if (alternatives.isEmpty()) {
-            status.name = group;
-            status.versionConstraint = QStringLiteral("(unparsed)");
-            status.satisfied = false;
-            statuses.append(status);
-            continue;
-        }
+    // Snapshot the dpkg database once for this check (fresh after each install/remove).
+    const PackageDatabase db = loadPackageDatabase(errorMessage);
+    const VersionPredicate satisfies = [this](const QString& version, const QString& op, const QString& required) {
+        return versionSatisfies(version, op, required);
+    };
 
-        bool satisfied = false;
-        QString firstName;
-        QString constraintDisplay;
-
-        for (const ParsedDependency& dep : alternatives) {
-            if (firstName.isEmpty()) {
-                firstName = dep.name;
-                constraintDisplay = dep.versionConstraint;
-            }
-
-            QString installedVersion;
-            QString depError;
-            const bool depSatisfied = checkSingleDependency(dep, &installedVersion, &depError);
-
-            if (!depError.isEmpty() && errorMessage->isEmpty()) {
-                *errorMessage = depError;
-            }
-
-            if (depSatisfied) {
-                status.name = dep.name;
-                status.versionConstraint = dep.versionConstraint;
-                status.installedVersion = installedVersion;
-                status.satisfied = true;
-                satisfied = true;
-                break;
-            }
-
-            if (status.installedVersion.isEmpty() && !installedVersion.isEmpty()) {
-                status.installedVersion = installedVersion;
-            }
-        }
-
-        if (!satisfied) {
-            status.name = firstName;
-            status.versionConstraint = constraintDisplay;
-            status.satisfied = false;
-        }
-
-        statuses.append(status);
+    for (const QString& group : groups) {
+        statuses.append(resolveDependencyGroup(group, db, satisfies));
     }
 
     return statuses;

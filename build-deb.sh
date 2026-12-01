@@ -14,6 +14,11 @@ done
 BUILD_DIR="${SCRIPT_DIR}/build"
 DIST_DIR="${SCRIPT_DIR}/dist"
 
+# The version comes from debian/changelog (the single source of truth).
+VERSION="$(dpkg-parsechangelog -S Version)"
+ARCH="$(dpkg --print-architecture)"
+echo "Building qdeb ${VERSION} (${ARCH})"
+
 echo "[1/4] Configuring CMake..."
 cmake -S . -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
 
@@ -23,8 +28,6 @@ cmake --build "${BUILD_DIR}" -j"$(nproc)"
 echo "[3/4] Building Debian package with dpkg-buildpackage..."
 dpkg-buildpackage -us -uc -b
 
-VERSION="$(dpkg-parsechangelog -S Version)"
-ARCH="$(dpkg --print-architecture)"
 DEB_FILE="../qdeb_${VERSION}_${ARCH}.deb"
 
 mkdir -p "${DIST_DIR}"

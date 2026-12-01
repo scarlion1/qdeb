@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.16)
-project(QDeb VERSION 1.0.0 LANGUAGES CXX)
+
+# Single source of truth for the version: the top entry of debian/changelog.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/debian/changelog" QDEB_CHANGELOG_HEAD LIMIT_COUNT 1)
+if(NOT QDEB_CHANGELOG_HEAD MATCHES "^qdeb \\(([0-9]+(\\.[0-9]+)*)")
+    message(FATAL_ERROR "Could not read version from debian/changelog: ${QDEB_CHANGELOG_HEAD}")
+endif()
+set(QDEB_VERSION "${CMAKE_MATCH_1}")
+
+project(QDeb VERSION ${QDEB_VERSION} LANGUAGES CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS debian/changelog)
 
 include(GNUInstallDirs)
 
@@ -31,6 +40,7 @@ qt_add_executable(qdeb
 target_link_libraries(qdeb PRIVATE Qt6::Core Qt6::Widgets)
 
 target_compile_options(qdeb PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_definitions(qdeb PRIVATE QDEB_VERSION="${PROJECT_VERSION}")
 
 install(TARGETS qdeb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES qdeb.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)

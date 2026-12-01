@@ -2,8 +2,11 @@
 
 #include "packagehandler.h"
 
+#include <QHash>
 #include <QMap>
 #include <QString>
+
+#include <functional>
 
 class DebPackageHandler : public PackageHandler {
 public:
@@ -63,6 +66,62 @@ public:
     // into an InstallationInfo. Pure function, exposed for testing.
     static InstallationInfo classifyStatus(const QString& statusField, const QString& version);
 
+    // --- Dependency resolution (pure helpers, exposed for testing) ---
+
+    struct ParsedDependency {
+        QString name;
+        QString versionConstraint; // e.g. ">= 2.0" (empty when unversioned)
+    };
+
+    struct ProvidesEntry {
+        QString name;
+        QString version; // Only set for versioned provides: "name (= version)".
+    };
+
+    struct InstalledPackage {
+        QString name;
+        QString statusAbbrev; // ${db:Status-Abbrev}, e.g. "ii ", "rc ", "un ".
+        QString version;
+        QList<ProvidesEntry> provides;
+        bool installed = false;
+    };
+
+    struct ProviderRef {
+        QString packageName;     // The installed package that provides the name.
+        QString packageVersion;  // Its version.
+        QString providedVersion; // Version in the Provides entry (empty if unversioned).
+    };
+
+    // Snapshot of the dpkg database, loaded once per dependency check.
+    struct PackageDatabase {
+        QHash<QString, InstalledPackage> packages;      // By package name (installed instance preferred).
+        QHash<QString, QList<ProviderRef>> providers;   // Virtual name -> installed providers only.
+    };
+
+    struct DependencyMatch {
+        bool satisfied = false;
+        bool versionMismatch = false;
+        QString installedVersion;
+        QString providedBy;
+    };
+
+    // Returns true if `version op required` holds (op is a Debian relation, e.g. ">=").
+    using VersionPredicate = std::function<bool(const QString& version, const QString& op, const QString& required)>;
+
+    // True when a ${db:Status-Abbrev} value means the package is installed ("ii", "hi").
+    static bool isInstalledStatusAbbrev(const QString& abbrev);
+    static QList<ProvidesEntry> parseProvides(const QString& providesField);
+    // Parses output of: dpkg-query -W -f='${Package}\t${db:Status-Abbrev}\t${Version}\t${Provides}\n'
+    static PackageDatabase parsePackageDatabase(const QString& dpkgQueryOutput);
+    static QList<ParsedDependency> splitAlternatives(const QString& dependencyGroup);
+    // Splits "op version" (with or without space). Returns false if unparseable.
+    static bool splitConstraint(const QString& constraint, QString* op, QString* version);
+    static DependencyMatch matchDependency(const ParsedDependency& dep, const PackageDatabase& db,
+                                           const VersionPredicate& satisfies);
+    // Resolve one dependency group ("a | b (>= 1)") against the database.
+    static DependencyStatus resolveDependencyGroup(const QString& group, const PackageDatabase& db,
+                                                   const VersionPredicate& satisfies);
+
 private:
     struct CommandResult {
         int exitCode = -1;
@@ -71,18 +130,13 @@ private:
         bool startFailed = false;
     };
 
-    struct ParsedDependency {
-        QString name;
-        QString versionConstraint;
-    };
-
     static CommandResult runCommand(const QString& program, const QStringList& args, int timeoutMs = 30000);
     static QString shellQuote(const QString& text);
     static QMap<QString, QString> parseControlFields(const QString& controlText);
 
     static QList<QString> splitDependencyGroups(const QString& dependencyLine);
-    static QList<ParsedDependency> splitAlternatives(const QString& dependencyGroup);
-    bool checkSingleDependency(const ParsedDependency& dep, QString* installedVersion, QString* errorMessage) const;
+    PackageDatabase loadPackageDatabase(QString* errorMessage) const;
+    bool versionSatisfies(const QString& version, const QString& op, const QString& required) const;
 
     void recordCommand(const QString& program, const QStringList& args, const CommandResult& result) const;
 

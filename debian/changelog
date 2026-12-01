@@ -1,3 +1,21 @@
+qdeb (1.1.0) unstable; urgency=medium
+
+  * Detect install failures: dpkg errors are no longer masked, the result is
+    verified against the real dpkg state, and file conflicts are reported
+    with the conflicting package and file.
+  * Show "Not installed" correctly for packages known to dpkg but not
+    installed (empty version / config-files states).
+  * Offer Upgrade, Reinstall and Downgrade for already installed packages.
+  * Dependency check honours Provides (e.g. t64 transition packages), only
+    counts truly installed packages, and reports missing or mismatched
+    versions.
+  * UI uses the regular system font weight; the terminal output pane is
+    resizable via a splitter.
+  * Version is taken from debian/changelog and shown in the window title
+    and qdeb --version.
+
+ -- scarlion1 <scarlion1@users.noreply.github.com>  Mon, 30 Nov 2026 22:30:59 -0700
+
 qdeb (1.0.0) unstable; urgency=medium
 
   * Initial Debian package release.

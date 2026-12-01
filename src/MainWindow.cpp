@@ -15,6 +15,9 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSettings>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -41,11 +44,20 @@ MainWindow::MainWindow(const QString& startupPackagePath, QWidget* parent)
 
 void MainWindow::createUi()
 {
-    setWindowTitle(QStringLiteral("QDeb - KDE Package Installer"));
+    setWindowTitle(QStringLiteral("QDeb %1 - KDE Package Installer").arg(QCoreApplication::applicationVersion()));
     resize(920, 640);
 
+    // The main content and the terminal live in a vertical splitter so the
+    // terminal can be resized by dragging the handle below the toggle button.
     QWidget* central = new QWidget(this);
-    QVBoxLayout* rootLayout = new QVBoxLayout(central);
+    QVBoxLayout* centralLayout = new QVBoxLayout(central);
+    m_splitter = new QSplitter(Qt::Vertical, central);
+    m_splitter->setChildrenCollapsible(false);
+    centralLayout->addWidget(m_splitter);
+
+    QWidget* content = new QWidget(m_splitter);
+    QVBoxLayout* rootLayout = new QVBoxLayout(content);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
 
     QHBoxLayout* fileRow = new QHBoxLayout();
     m_packagePathEdit = new QLineEdit(this);
@@ -91,15 +103,24 @@ void MainWindow::createUi()
         label->setWordWrap(true);
     }
 
-    form->addRow(QStringLiteral("Name:"), m_nameValue);
-    form->addRow(QStringLiteral("Version:"), m_versionValue);
-    form->addRow(QStringLiteral("Architecture:"), m_archValue);
-    form->addRow(QStringLiteral("Maintainer:"), m_maintainerValue);
-    form->addRow(QStringLiteral("Installed Size (KiB):"), m_sizeValue);
-    form->addRow(QStringLiteral("Section:"), m_sectionValue);
-    form->addRow(QStringLiteral("Priority:"), m_priorityValue);
-    form->addRow(QStringLiteral("Homepage:"), m_homepageValue);
-    form->addRow(QStringLiteral("Current State:"), m_stateValue);
+    // Field names are the only bold text in the window.
+    const auto addField = [this, form](const QString& text, QLabel* value) {
+        auto* label = new QLabel(text, this);
+        QFont boldFont = label->font();
+        boldFont.setBold(true);
+        label->setFont(boldFont);
+        form->addRow(label, value);
+    };
+
+    addField(QStringLiteral("Name:"), m_nameValue);
+    addField(QStringLiteral("Version:"), m_versionValue);
+    addField(QStringLiteral("Architecture:"), m_archValue);
+    addField(QStringLiteral("Maintainer:"), m_maintainerValue);
+    addField(QStringLiteral("Installed Size (KiB):"), m_sizeValue);
+    addField(QStringLiteral("Section:"), m_sectionValue);
+    addField(QStringLiteral("Priority:"), m_priorityValue);
+    addField(QStringLiteral("Homepage:"), m_homepageValue);
+    addField(QStringLiteral("Current State:"), m_stateValue);
 
     infoLayout->addLayout(form);
 
@@ -128,7 +149,14 @@ void MainWindow::createUi()
     m_filesTree->setHeaderLabels({QStringLiteral("Path")});
     filesLayout->addWidget(m_filesTree);
 
-    tabs->addTab(infoTab, QStringLiteral("Package Information"));
+    // Scrollable so the terminal splitter can shrink the content area freely.
+    auto* infoScroll = new QScrollArea(this);
+    infoScroll->setWidgetResizable(true);
+    infoScroll->setFrameShape(QFrame::NoFrame);
+    infoScroll->setWidget(infoTab);
+    m_descriptionValue->setMinimumHeight(60);
+
+    tabs->addTab(infoScroll, QStringLiteral("Package Information"));
     tabs->addTab(depsTab, QStringLiteral("Dependencies"));
     tabs->addTab(filesTab, QStringLiteral("Included Files"));
 
@@ -154,13 +182,26 @@ void MainWindow::createUi()
     m_terminalToggleButton->setChecked(false);
     rootLayout->addWidget(m_terminalToggleButton);
 
-    m_terminalOutput = new QTextEdit(this);
+    m_terminalOutput = new QTextEdit(m_splitter);
     m_terminalOutput->setReadOnly(true);
     m_terminalOutput->setVisible(false);
-    m_terminalOutput->setMinimumHeight(160);
+    m_terminalOutput->setMinimumHeight(60);
     m_terminalOutput->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     m_terminalOutput->setStyleSheet(QStringLiteral("background-color: #1e1e1e; color: #d4d4d4;"));
-    rootLayout->addWidget(m_terminalOutput);
+
+    m_splitter->addWidget(content);
+    m_splitter->addWidget(m_terminalOutput);
+    m_splitter->setStretchFactor(0, 1);
+    m_splitter->setStretchFactor(1, 0);
+
+    // Remember the terminal height across runs.
+    m_terminalHeight = QSettings().value(QStringLiteral("ui/terminalHeight"), 200).toInt();
+    connect(m_splitter, &QSplitter::splitterMoved, this, [this]() {
+        if (m_terminalOutput->isVisible()) {
+            m_terminalHeight = m_splitter->sizes().value(1, m_terminalHeight);
+            QSettings().setValue(QStringLiteral("ui/terminalHeight"), m_terminalHeight);
+        }
+    });
 
     setCentralWidget(central);
 }
@@ -274,7 +315,21 @@ void MainWindow::refreshView()
         auto* depName = new QTableWidgetItem(dep.name.isEmpty() ? dep.raw : dep.name);
         auto* depConstraint = new QTableWidgetItem(dep.versionConstraint);
         auto* depInstalled = new QTableWidgetItem(dep.installedVersion.isEmpty() ? QStringLiteral("-") : dep.installedVersion);
-        auto* depStatus = new QTableWidgetItem(dep.satisfied ? QStringLiteral("✅ Satisfied") : QStringLiteral("❌ Unsatisfied"));
+        QString statusText;
+        if (dep.satisfied) {
+            statusText = dep.providedBy.isEmpty()
+                             ? QStringLiteral("✅ Satisfied")
+                             : QStringLiteral("✅ Satisfied (provided by %1)").arg(dep.providedBy);
+        } else if (dep.unparsed) {
+            statusText = QStringLiteral("⚠ Could not parse");
+        } else if (dep.versionMismatch) {
+            statusText = dep.providedBy.isEmpty()
+                             ? QStringLiteral("⚠ Version mismatch")
+                             : QStringLiteral("⚠ Version mismatch (provided by %1)").arg(dep.providedBy);
+        } else {
+            statusText = QStringLiteral("❌ Missing");
+        }
+        auto* depStatus = new QTableWidgetItem(statusText);
 
         if (!dep.satisfied) {
             ++unsatisfiedCount;
@@ -420,7 +475,18 @@ void MainWindow::appendTerminalOutput(const QString& text)
 
 void MainWindow::setTerminalVisible(bool visible)
 {
+    if (!visible && m_terminalOutput->isVisible()) {
+        m_terminalHeight = m_splitter->sizes().value(1, m_terminalHeight);
+    }
+
     m_terminalOutput->setVisible(visible);
+
+    if (visible) {
+        // Restore the previous terminal height.
+        const int total = m_splitter->height() - m_splitter->handleWidth();
+        const int terminal = qBound(m_terminalOutput->minimumHeight(), m_terminalHeight, qMax(60, total - 200));
+        m_splitter->setSizes({qMax(0, total - terminal), terminal});
+    }
     m_terminalToggleButton->setText(visible ? QStringLiteral("Hide Terminal Output") : QStringLiteral("Show Terminal Output"));
 }
 
