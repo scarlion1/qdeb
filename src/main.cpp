@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QFont>
+#include <QIcon>
 #include <QStyleFactory>
 
 #include <cstdio>
@@ -15,6 +16,16 @@ int main(int argc, char* argv[])
     app.setOrganizationName(QStringLiteral("qdeb"));
     // Defined by CMake from the version in debian/changelog.
     app.setApplicationVersion(QStringLiteral(QDEB_VERSION));
+    // Ties the window to qdeb.desktop so the taskbar/window switcher (Wayland
+    // app_id, X11 hint) use its icon instead of a generic placeholder.
+    app.setDesktopFileName(QStringLiteral("qdeb"));
+
+    // Theme icon if installed, otherwise the copy built into the binary.
+    QIcon builtinIcon;
+    for (int size : {16, 24, 32, 48, 64, 96, 128, 192, 256}) {
+        builtinIcon.addFile(QStringLiteral(":/icons/hicolor/%1x%1/apps/qdeb.png").arg(size));
+    }
+    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("qdeb"), builtinIcon));
 
     // Use the regular weight of the system UI font. Some Qt6 font configurations
     // (e.g. a desktop font entry carrying a heavy weight or a "Bold" style name)

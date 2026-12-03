@@ -39,6 +39,15 @@ qt_add_executable(qdeb
 
 target_link_libraries(qdeb PRIVATE Qt6::Core Qt6::Widgets)
 
+# Built-in copy of the icon, used as the window icon when the installed theme
+# icon is missing (e.g. running ./build/qdeb without installing).
+set(QDEB_ICON_SIZES 16 24 32 48 64 96 128 192 256)
+set(QDEB_ICON_FILES)
+foreach(size ${QDEB_ICON_SIZES})
+    list(APPEND QDEB_ICON_FILES icons/hicolor/${size}x${size}/apps/qdeb.png)
+endforeach()
+qt_add_resources(qdeb "icons" PREFIX "/" FILES ${QDEB_ICON_FILES})
+
 target_compile_options(qdeb PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(qdeb PRIVATE QDEB_VERSION="${PROJECT_VERSION}")
 
