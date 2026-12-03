@@ -18,7 +18,9 @@ It provides a clean UI for package inspection and installation/removal while kee
   - dependency fields (`Depends`, `Pre-Depends`, etc.)
 - Dependency status view with satisfied/unsatisfied indicators
 - Included files listing from package contents
-- Install and remove actions backed by `dpkg/apt` commands
+- Install, upgrade, reinstall, downgrade and remove actions backed by `apt-get` (via `pkexec`)
+- Clear failure dialogs (e.g. file conflicts name the conflicting package and file), with the result verified against the real dpkg state
+- Resizable terminal panel showing every command QDeb runs and its output
 - Status bar feedback, progress indicator, and error dialogs
 
 ## Architecture
@@ -26,7 +28,7 @@ It provides a clean UI for package inspection and installation/removal while kee
 - `PackageHandler` (abstract interface)
   - Defines contract for package parsing, dependency checks, file listing, and install/remove commands
 - `DebPackageHandler` (concrete implementation)
-  - Implements `.deb` behavior via `dpkg-deb`, `dpkg-query`, and `dpkg`
+  - Implements `.deb` behavior via `dpkg-deb`, `dpkg-query`, `dpkg --compare-versions`, and `apt-get`
 - `MainWindow`
   - Qt6 Widgets UI with clear separation from backend logic
 
@@ -67,6 +69,14 @@ sudo apt-get update
 sudo apt-get install -y cmake build-essential qt6-base-dev
 ```
 
+## Install
+
+Download `qdeb_<version>_amd64.deb` from the [Releases](https://github.com/scarlion1/qdeb/releases) page, then:
+
+```bash
+sudo apt install ./qdeb_<version>_amd64.deb
+```
+
 ## Build
 
 ```bash
@@ -94,14 +104,26 @@ build/qdeb
    - **Package Information**
    - **Dependencies**
    - **Included Files**
-3. Click **Install** or **Remove**.
+3. Click **Install** (shown as **Upgrade**, **Reinstall** or **Downgrade** when another version is already installed) or **Remove**.
 4. Authenticate when prompted (via `pkexec`) for privileged operations.
 
 ## Notes
 
-- Install command: `dpkg -i` with fallback to `apt-get install -f -y` for dependency repair.
-- Remove command: `apt-get remove -y <package>`.
-- Dependency checks are best-effort and based on currently installed packages.
+- Install command: `pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold /absolute/path/to/file.deb` (plus `--reinstall` for Reinstall).
+- Remove command: `pkexec apt-get remove -y <package>`.
+- Dependency checks use the installed-package database, including packages that satisfy a dependency through `Provides` (e.g. the t64 transition).
+
+## License
+
+QDeb is free software, licensed under the **GNU General Public License v3.0 or later** — see [LICENSE](LICENSE).
+
+The QDeb icon (`icons/`) is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+### Debian logo and trademark
+
+The swirl on the icon's left face is the [Debian Open Use Logo](https://www.debian.org/logos/) © Software in the Public Interest, Inc., used under its CC BY-SA 3.0 option. It has been recoloured, given an outline, and projected onto the cube face; the shape itself is unchanged.
+
+Debian is a registered trademark owned by Software in the Public Interest, Inc. QDeb is an independent project and is not affiliated with or endorsed by the Debian project.
 
 ## Future Extensions
 

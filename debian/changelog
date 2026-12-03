@@ -13,6 +13,8 @@ qdeb (1.1.0) unstable; urgency=medium
     resizable via a splitter.
   * Version is taken from debian/changelog and shown in the window title
     and qdeb --version.
+  * New square icon: 2:1 dimetric package cube with the Debian swirl.
+  * Relicensed under GPL-3+ (icon: CC-BY-SA-4.0).
 
  -- scarlion1 <scarlion1@users.noreply.github.com>  Mon, 30 Nov 2026 22:30:59 -0700
 
