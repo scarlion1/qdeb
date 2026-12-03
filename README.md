@@ -2,7 +2,7 @@
 
 QDeb is a focused Qt6 desktop installer for local Debian packages (`.deb`) inspired by the simplicity of tools like **gdebi**.
 
-It provides a clean UI for package inspection and installation/removal while keeping backend logic modular so additional formats (like RPM) can be added later.
+It provides a clean UI for package inspection and installation/removal, and shows you exactly which packages will be installed, changed or removed before anything happens.
 
 ## Features
 
@@ -21,6 +21,7 @@ It provides a clean UI for package inspection and installation/removal while kee
 - Install, upgrade, reinstall, downgrade and remove actions backed by `apt-get` (via `pkexec`)
 - Clear failure dialogs (e.g. file conflicts name the conflicting package and file), with the result verified against the real dpkg state
 - Resizable terminal panel showing every command QDeb runs and its output
+- Confirmation dialog listing every package that will be installed, changed or removed (from an `apt-get -s` dry run)
 - Status bar feedback, progress indicator, and error dialogs
 
 ## Architecture
@@ -31,8 +32,6 @@ It provides a clean UI for package inspection and installation/removal while kee
   - Implements `.deb` behavior via `dpkg-deb`, `dpkg-query`, `dpkg --compare-versions`, and `apt-get`
 - `MainWindow`
   - Qt6 Widgets UI with clear separation from backend logic
-
-This design allows adding a future `RpmPackageHandler` with minimal UI refactoring.
 
 ## Build Requirements
 
@@ -109,7 +108,8 @@ build/qdeb
 
 ## Notes
 
-- Install command: `pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold /absolute/path/to/file.deb` (plus `--reinstall` for Reinstall).
+- Before every install or removal, QDeb does a dry run (`apt-get -s`, no root needed) and lists exactly which packages will be installed, changed or removed. Nothing happens until you approve; if any package would be removed, the dialog warns you and defaults to **No**.
+- Install command: `pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold /absolute/path/to/file.deb` (plus `--reinstall` for Reinstall, and `--no-remove` unless you approved removals). `-y` only answers apt's "Do you want to continue?" question, which you already answered in QDeb's dialog. Configuration questions from a package's install scripts get their default answers, and changed config files are kept.
 - Remove command: `pkexec apt-get remove -y <package>`.
 - Dependency checks use the installed-package database, including packages that satisfy a dependency through `Provides` (e.g. the t64 transition).
 
@@ -124,10 +124,3 @@ The QDeb icon (`icons/`) is licensed under [CC BY-SA 4.0](https://creativecommon
 The swirl on the icon's left face is the [Debian Open Use Logo](https://www.debian.org/logos/) © Software in the Public Interest, Inc., used under its CC BY-SA 3.0 option. It has been recoloured, given an outline, and projected onto the cube face; the shape itself is unchanged.
 
 Debian is a registered trademark owned by Software in the Public Interest, Inc. QDeb is an independent project and is not affiliated with or endorsed by the Debian project.
-
-## Future Extensions
-
-- Add `RpmPackageHandler`
-- Richer dependency solving preview
-- Optional operation logs panel
-- KDE Framework integration beyond Qt Widgets

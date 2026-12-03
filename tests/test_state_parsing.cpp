@@ -301,6 +301,42 @@ int main()
               "constraint: obsolete > maps to >=");
     }
 
+    // ---- apt-get -s dry-run parsing (real output from Debian 12) ----
+    {
+        using D = DebPackageHandler;
+        const QString conflict = QStringLiteral(
+            "NOTE: This is only a simulation!\n"
+            "The following packages will be REMOVED:\n  nano\n"
+            "The following NEW packages will be installed:\n  qdeb-conflict-test\n"
+            "0 upgraded, 1 newly installed, 1 to remove and 0 not upgraded.\n"
+            "Remv nano [7.2-1+deb12u1]\n"
+            "Inst qdeb-conflict-test (1.0 local-deb [all])\n"
+            "Conf qdeb-conflict-test (1.0 local-deb [all])\n");
+        D::SimulationResult r = D::parseSimulation(conflict, 0);
+        check(r.ok && r.removals.size() == 1 && r.removals[0].package == QStringLiteral("nano")
+                  && r.removals[0].oldVersion == QStringLiteral("7.2-1+deb12u1"),
+              "sim: conflict removal detected with version");
+        check(r.installs.size() == 1 && r.installs[0].newVersion == QStringLiteral("1.0")
+                  && r.installs[0].oldVersion.isEmpty(),
+              "sim: new install has no old version");
+
+        r = D::parseSimulation(QStringLiteral("Inst foo [0.9] (1.0 Debian:testing [amd64])\n"), 0);
+        check(r.ok && r.installs.size() == 1 && r.installs[0].oldVersion == QStringLiteral("0.9")
+                  && r.installs[0].newVersion == QStringLiteral("1.0") && r.removals.isEmpty(),
+              "sim: upgrade old -> new");
+
+        r = D::parseSimulation(QStringLiteral(
+                                   "The following packages have unmet dependencies:\n"
+                                   " qdeb : Depends: pkexec but it is not installable\n"
+                                   "E: Unable to correct problems, you have held broken packages.\n"),
+                               100);
+        check(!r.ok && r.errorLines.size() == 3 && r.errorLines[1].startsWith(QStringLiteral("qdeb : Depends")),
+              "sim: unmet dependencies explained");
+
+        r = D::parseSimulation(QString(), 1);
+        check(!r.ok && !r.errorLines.isEmpty(), "sim: silent failure still reported");
+    }
+
     if (g_failures == 0) {
         std::printf("\nAll sanity checks passed.\n");
         return 0;

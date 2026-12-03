@@ -583,16 +583,74 @@ void MainWindow::onInstallClicked()
                                     ? QStringLiteral(" (%1)").arg(meta.version)
                                     : QStringLiteral(" (installed %1, package %2)").arg(m_installedVersion, meta.version);
 
-    if (QMessageBox::question(this,
-                              QStringLiteral("%1 package").arg(label),
-                              QStringLiteral("%1 package '%2'%3?\n\nThis action may require administrator privileges.")
-                                  .arg(label, meta.packageName, versionInfo))
-        != QMessageBox::Yes) {
+    DebPackageHandler::SimulationResult plan;
+    if (!confirmPlannedChanges(QStringLiteral("%1 package").arg(label),
+                               QStringLiteral("%1 package '%2'%3?").arg(label, meta.packageName, versionInfo),
+                               m_handler.simulateInstallArguments(action), &plan)) {
         return;
     }
 
+    // Only allow apt to remove packages if the user just approved those removals.
     m_runningInstallAction = action;
-    startPrivilegedOperation(OperationType::Install, m_handler.installArguments(action));
+    startPrivilegedOperation(OperationType::Install, m_handler.installArguments(action, !plan.removals.isEmpty()));
+}
+
+bool MainWindow::confirmPlannedChanges(const QString& title, const QString& question, const QStringList& simulateArgv,
+                                       DebPackageHandler::SimulationResult* plan)
+{
+    setBusy(true, QStringLiteral("Checking what will change..."));
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    *plan = m_handler.simulate(simulateArgv);
+    QApplication::restoreOverrideCursor();
+    appendTerminalOutput(m_handler.takeCommandOutput());
+    setBusy(false, QString());
+    statusBar()->clearMessage();
+
+    if (!plan->ok) {
+        QMessageBox::critical(this,
+                              QStringLiteral("%1: cannot continue").arg(title),
+                              QStringLiteral("apt reports that this cannot be done, so nothing was changed.\n\n%1")
+                                  .arg(plan->errorLines.join(QStringLiteral("\n"))));
+        return false;
+    }
+
+    auto describe = [](const DebPackageHandler::PlannedChange& c) {
+        if (c.oldVersion.isEmpty() || c.newVersion.isEmpty()) {
+            return QStringLiteral("  %1 %2").arg(c.package, c.oldVersion + c.newVersion);
+        }
+        return QStringLiteral("  %1 %2 → %3").arg(c.package, c.oldVersion, c.newVersion);
+    };
+
+    QStringList sections;
+    if (!plan->installs.isEmpty()) {
+        QStringList items;
+        for (const auto& c : plan->installs) {
+            items.append(describe(c));
+        }
+        sections.append(QStringLiteral("Packages to install or change (%1):\n%2")
+                            .arg(plan->installs.size())
+                            .arg(items.join(QStringLiteral("\n"))));
+    }
+    if (!plan->removals.isEmpty()) {
+        QStringList items;
+        for (const auto& c : plan->removals) {
+            items.append(describe(c));
+        }
+        sections.append(QStringLiteral("⚠ Packages that will be REMOVED (%1):\n%2")
+                            .arg(plan->removals.size())
+                            .arg(items.join(QStringLiteral("\n"))));
+    }
+
+    QMessageBox box(this);
+    box.setWindowTitle(title);
+    box.setIcon(plan->removals.isEmpty() ? QMessageBox::Question : QMessageBox::Warning);
+    box.setText(question);
+    box.setInformativeText(sections.join(QStringLiteral("\n\n")) +
+                           QStringLiteral("\n\nAdministrator privileges are required."));
+    box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+    // A removal is never the default answer.
+    box.setDefaultButton(plan->removals.isEmpty() ? QMessageBox::Yes : QMessageBox::No);
+    return box.exec() == QMessageBox::Yes;
 }
 
 void MainWindow::onRemoveClicked()
@@ -601,11 +659,10 @@ void MainWindow::onRemoveClicked()
         return;
     }
 
-    if (QMessageBox::question(this,
-                              QStringLiteral("Remove package"),
-                              QStringLiteral("Remove package '%1'?\n\nThis action may require administrator privileges.")
-                                  .arg(m_handler.metadata().packageName))
-        != QMessageBox::Yes) {
+    DebPackageHandler::SimulationResult plan;
+    if (!confirmPlannedChanges(QStringLiteral("Remove package"),
+                               QStringLiteral("Remove package '%1'?").arg(m_handler.metadata().packageName),
+                               m_handler.simulateRemoveArguments(), &plan)) {
         return;
     }
 

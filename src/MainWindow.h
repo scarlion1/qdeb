@@ -53,6 +53,10 @@ private:
     void setTerminalVisible(bool visible);
 
     bool ensurePackageLoaded();
+    // Dry-runs the operation and asks the user to approve the exact changes.
+    // Returns false if the dry run failed or the user declined.
+    bool confirmPlannedChanges(const QString& title, const QString& question, const QStringList& simulateArgv,
+                               DebPackageHandler::SimulationResult* plan);
     void startPrivilegedOperation(OperationType type, const QStringList& argv);
 
     DebPackageHandler m_handler;

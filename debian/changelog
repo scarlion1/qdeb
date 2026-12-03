@@ -13,6 +13,9 @@ qdeb (1.1.0) unstable; urgency=medium
     resizable via a splitter.
   * Version is taken from debian/changelog and shown in the window title
     and qdeb --version.
+  * Before installing or removing, show exactly which packages apt will
+    install, change or remove (dry run with apt-get -s) and ask for
+    approval. Installs use --no-remove unless removals were approved.
   * New square icon: 2:1 dimetric package cube with the Debian swirl.
   * Relicensed under GPL-3+ (icon: CC-BY-SA-4.0).
 

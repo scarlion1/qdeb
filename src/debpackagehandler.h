@@ -33,8 +33,30 @@ public:
 
     // Argument vectors (argv[0] is the program) for the privileged operations.
     // Passed directly to QProcess, so no shell quoting is involved.
-    QStringList installArguments(InstallAction action) const;
+    // allowRemovals=false adds --no-remove, so apt aborts instead of removing
+    // any package the user was not shown beforehand.
+    QStringList installArguments(InstallAction action, bool allowRemovals = false) const;
     QStringList removeArguments() const;
+
+    // --- Dry run (apt-get -s), run as the normal user before any change ---
+
+    struct PlannedChange {
+        QString package;
+        QString oldVersion;   // Empty for a new install.
+        QString newVersion;   // Empty for a removal.
+    };
+    struct SimulationResult {
+        bool ok = false;
+        QList<PlannedChange> installs;  // New, upgraded, downgraded and reinstalled packages.
+        QList<PlannedChange> removals;
+        QStringList errorLines;         // apt's explanation when the dry run fails.
+    };
+    QStringList simulateInstallArguments(InstallAction action) const;
+    QStringList simulateRemoveArguments() const;
+    // Runs a simulate*Arguments() vector and records it in the command log.
+    SimulationResult simulate(const QStringList& argv) const;
+    // Parses the Inst/Remv lines of `apt-get -s` output. Pure, exposed for testing.
+    static SimulationResult parseSimulation(const QString& output, int exitCode);
 
     // Shell-quoted rendering of an argument vector, for display only.
     static QString displayCommandLine(const QStringList& argv);

@@ -785,7 +785,7 @@ QString DebPackageHandler::packageFilePath() const
     return m_packageFilePath;
 }
 
-QStringList DebPackageHandler::installArguments(InstallAction action) const
+QStringList DebPackageHandler::installArguments(InstallAction action, bool allowRemovals) const
 {
     if (m_packageFilePath.isEmpty()) {
         return {};
@@ -795,6 +795,9 @@ QStringList DebPackageHandler::installArguments(InstallAction action) const
     // The path must be absolute (start with '/') so apt treats it as a file
     // rather than a package name. Whether the package truly ended up installed
     // at the expected version is verified separately in the UI via dpkg-query.
+    // -y only answers apt's "Do you want to continue?" prompt: the user has
+    // already confirmed the exact changes from the dry run in the GUI, and
+    // there is no terminal for apt to ask on.
     QStringList argv = {QStringLiteral("pkexec"),
                         QStringLiteral("env"),
                         QStringLiteral("DEBIAN_FRONTEND=noninteractive"),
@@ -806,11 +809,108 @@ QStringList DebPackageHandler::installArguments(InstallAction action) const
                         QStringLiteral("Dpkg::Options::=--force-confdef"),
                         QStringLiteral("-o"),
                         QStringLiteral("Dpkg::Options::=--force-confold")};
+    if (!allowRemovals) {
+        argv.append(QStringLiteral("--no-remove"));
+    }
     if (action == InstallAction::Reinstall) {
         argv.append(QStringLiteral("--reinstall"));
     }
     argv.append(QFileInfo(m_packageFilePath).absoluteFilePath());
     return argv;
+}
+
+QStringList DebPackageHandler::simulateInstallArguments(InstallAction action) const
+{
+    if (m_packageFilePath.isEmpty()) {
+        return {};
+    }
+
+    // LC_ALL=C keeps apt's messages parseable; -s needs no root privileges.
+    QStringList argv = {QStringLiteral("env"), QStringLiteral("LC_ALL=C"), QStringLiteral("apt-get"),
+                        QStringLiteral("install"), QStringLiteral("-s"), QStringLiteral("--allow-downgrades")};
+    if (action == InstallAction::Reinstall) {
+        argv.append(QStringLiteral("--reinstall"));
+    }
+    argv.append(QFileInfo(m_packageFilePath).absoluteFilePath());
+    return argv;
+}
+
+QStringList DebPackageHandler::simulateRemoveArguments() const
+{
+    if (m_metadata.packageName.isEmpty()) {
+        return {};
+    }
+
+    return {QStringLiteral("env"), QStringLiteral("LC_ALL=C"), QStringLiteral("apt-get"), QStringLiteral("remove"),
+            QStringLiteral("-s"), m_metadata.packageName};
+}
+
+DebPackageHandler::SimulationResult DebPackageHandler::simulate(const QStringList& argv) const
+{
+    if (argv.isEmpty()) {
+        SimulationResult empty;
+        empty.errorLines.append(QStringLiteral("No package loaded."));
+        return empty;
+    }
+
+    const CommandResult r = runCommand(argv.first(), argv.mid(1), 60000);
+    recordCommand(argv.first(), argv.mid(1), r);
+    if (r.startFailed) {
+        SimulationResult failed;
+        failed.errorLines.append(QStringLiteral("Failed to start %1: %2").arg(argv.first(), r.stdErr.trimmed()));
+        return failed;
+    }
+    return parseSimulation(r.stdOut + QStringLiteral("\n") + r.stdErr, r.exitCode);
+}
+
+DebPackageHandler::SimulationResult DebPackageHandler::parseSimulation(const QString& output, int exitCode)
+{
+    // Examples:
+    //   Inst foo (1.0 local-deb [amd64])            new install
+    //   Inst foo [0.9] (1.0 Debian:testing [amd64]) upgrade/downgrade/reinstall
+    //   Remv bar [2.1]                               removal
+    static const QRegularExpression instRegex(QStringLiteral(R"(^Inst (\S+)(?: \[([^\]]*)\])?(?: \((\S+))?)"));
+    static const QRegularExpression remvRegex(QStringLiteral(R"(^Remv (\S+)(?: \[([^\]]*)\])?)"));
+
+    SimulationResult result;
+    bool inProblemBlock = false;
+    const QStringList lines = output.split('\n');
+    for (const QString& rawLine : lines) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty()) {
+            inProblemBlock = false;
+            continue;
+        }
+
+        QRegularExpressionMatch m = instRegex.match(line);
+        if (m.hasMatch()) {
+            result.installs.append({m.captured(1), m.captured(2), m.captured(3)});
+            continue;
+        }
+        m = remvRegex.match(line);
+        if (m.hasMatch()) {
+            result.removals.append({m.captured(1), m.captured(2), QString()});
+            continue;
+        }
+
+        // apt explains unsatisfiable dependencies in an indented block after
+        // this header, followed by "E:" lines.
+        if (line.startsWith(QStringLiteral("The following packages have unmet dependencies"))) {
+            inProblemBlock = true;
+            result.errorLines.append(line);
+        } else if (line.startsWith(QStringLiteral("E:"))) {
+            inProblemBlock = false;
+            result.errorLines.append(line);
+        } else if (inProblemBlock && rawLine.startsWith(' ')) {
+            result.errorLines.append(line);
+        }
+    }
+
+    result.ok = (exitCode == 0) && result.errorLines.indexOf(QRegularExpression(QStringLiteral("^E:"))) < 0;
+    if (!result.ok && result.errorLines.isEmpty()) {
+        result.errorLines.append(QStringLiteral("apt-get exited with code %1.").arg(exitCode));
+    }
+    return result;
 }
 
 QStringList DebPackageHandler::removeArguments() const
