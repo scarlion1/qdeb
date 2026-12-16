@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="icons/qdeb.svg" alt="QDeb icon" width="128" height="128">
+  <img src="icons/qdeb.svg" alt="QDeb icon" width="256" height="256">
 </p>
 
 # QDeb
@@ -29,6 +29,18 @@ It provides a clean UI for package inspection and installation/removal, and show
 - Resizable terminal panel showing every command QDeb runs and its output
 - Confirmation dialog listing every package that will be installed, changed or removed (from an `apt-get -s` dry run)
 - Status bar feedback, progress indicator, and error dialogs
+
+## Screenshots (Dark Theme)
+
+<details><summary>Package Info tab</summary>
+  <img src="docs/pkginfo.png" alt="Screenshot of Package Info Tab">
+</details>
+<details><summary>Dependencies tab</summary>
+  <img src="docs/deps.png" alt="Screenshot of Dependencies tab">
+</details>
+<details><summary>Included Files tab</summary>
+  <img src="docs/inc.png" alt="Screenshot of Included Files tab">
+</details>
 
 ## Architecture
 
