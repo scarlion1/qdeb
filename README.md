@@ -8,8 +8,6 @@ QDeb is a focused Qt6 desktop installer for local Debian packages (`.deb`) inspi
 
 It provides a clean UI for package inspection and installation/removal, and shows you exactly which packages will be installed, changed or removed before anything happens.
 
-![QDeb showing package information for qdeb 1.1.0, with the terminal output panel open](docs/screenshot.png)
-
 ## Features
 
 - Parse `.deb` metadata using `dpkg-deb`:
@@ -33,7 +31,7 @@ It provides a clean UI for package inspection and installation/removal, and show
 ## Screenshots (Dark Theme)
 
 <details><summary>Package Info tab</summary>
-  <img src="docs/pkginfo.png" alt="Screenshot of Package Info Tab">
+  <img src="docs/pkginfo.png" alt="Screenshot of Package Info tab">
 </details>
 <details><summary>Dependencies tab</summary>
   <img src="docs/deps.png" alt="Screenshot of Dependencies tab">
